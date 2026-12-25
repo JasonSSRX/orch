@@ -1,10 +1,14 @@
 import json
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from helpers import (
     create_project, orch_json, query_rows, submit, temp_dir, wait_task, write_file,
 )
+from orch.errors import OrchError
+from orch.integration_scene import diff_artifacts
 from orch.util import run_git
 
 
@@ -178,6 +182,122 @@ class IntegrationTest(unittest.TestCase):
             for pid in (before.get("worker_pid"), before.get("agent_pid"), st.get("agent_pid")):
                 if pid:
                     wait_dead(pid)
+
+
+class DiffArtifactsTest(unittest.TestCase):
+    def test_diff_artifacts_merges_stat_patch_and_keeps_names_only(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            runs = tmp_path / "runs"
+            runs.mkdir()
+            combined = (
+                " a.txt | 1 +\n"
+                " 1 file changed, 1 insertion(+)\n"
+                "\n"
+                "diff --git a/a.txt b/a.txt\n"
+                "--- a/a.txt\n"
+                "+++ b/a.txt\n"
+                "@@ -1 +1 @@\n"
+                "-old\n"
+                "+new\n"
+            )
+            responses = [
+                SimpleNamespace(returncode=0, stdout=combined, stderr=""),
+                SimpleNamespace(returncode=0, stdout="a.txt\n", stderr=""),
+            ]
+            with mock.patch(
+                "orch.integration_scene.run_git", side_effect=responses,
+            ) as runner:
+                changed, stat = diff_artifacts(tmp_path / "wt", "base", runs)
+            self.assertEqual(changed, ["a.txt"])
+            self.assertEqual(stat, "a.txt | 1 +\n 1 file changed, 1 insertion(+)")
+            patch = (runs / "diff.patch").read_text(encoding="utf-8")
+            self.assertTrue(patch.startswith("diff --git a/a.txt b/a.txt\n"))
+            self.assertNotIn("1 file changed", patch)
+            self.assertEqual(runner.call_count, 2)
+            self.assertEqual(
+                runner.call_args_list[0][0][0],
+                ["diff", "--no-color", "--stat", "--patch", "base..HEAD"],
+            )
+            self.assertEqual(
+                runner.call_args_list[1][0][0],
+                ["diff", "--name-only", "base..HEAD"],
+            )
+
+    def test_diff_artifacts_real_git_matches_native(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            project = create_project(home, tmp_path, "pdiffnative", "git")
+            base = run_git(
+                ["rev-parse", "HEAD"], cwd=project["path"],
+            ).stdout.strip()
+            write_file(Path(project["path"]) / "a.txt", "changed\n")
+            run_git(["add", "-A"], cwd=project["path"])
+            commit = run_git(
+                ["-c", "user.name=orch", "-c", "user.email=orch@local",
+                 "commit", "-m", "change"],
+                cwd=project["path"],
+            )
+            self.assertEqual(commit.returncode, 0, commit.stderr)
+            runs = tmp_path / "runs"
+            runs.mkdir()
+            changed, stat = diff_artifacts(project["path"], base, runs)
+            native_stat = run_git(
+                ["diff", "--stat", f"{base}..HEAD"], cwd=project["path"],
+            ).stdout.strip()
+            native_patch = run_git(
+                ["diff", "--patch", f"{base}..HEAD"], cwd=project["path"],
+            ).stdout
+            self.assertEqual(stat, native_stat)
+            self.assertEqual(changed, ["a.txt"])
+            patch = (runs / "diff.patch").read_text(encoding="utf-8")
+            self.assertEqual(patch, native_patch)
+            self.assertIn("changed", patch)
+            self.assertNotIn("files changed", patch)
+
+    def test_diff_artifacts_no_color_overrides_git_color_config(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            project = create_project(home, tmp_path, "pdiffcolor", "git")
+            run_git(["config", "color.ui", "always"], cwd=project["path"])
+            run_git(["config", "color.diff", "always"], cwd=project["path"])
+            base = run_git(
+                ["rev-parse", "HEAD"], cwd=project["path"],
+            ).stdout.strip()
+            write_file(Path(project["path"]) / "a.txt", "changed\n")
+            run_git(["add", "-A"], cwd=project["path"])
+            commit = run_git(
+                ["-c", "user.name=orch", "-c", "user.email=orch@local",
+                 "commit", "-m", "color change"],
+                cwd=project["path"],
+            )
+            self.assertEqual(commit.returncode, 0, commit.stderr)
+            runs = tmp_path / "runs"
+            runs.mkdir()
+            changed, stat = diff_artifacts(project["path"], base, runs)
+            patch = (runs / "diff.patch").read_text(encoding="utf-8")
+            self.assertEqual(changed, ["a.txt"])
+            self.assertNotIn("\x1b", stat)
+            self.assertNotIn("\x1b", patch)
+            self.assertTrue(patch.startswith("diff --git a/a.txt b/a.txt\n"))
+            self.assertIn("changed", patch)
+            self.assertNotIn("files changed", patch)
+            self.assertIn("file changed", stat)
+
+    def test_diff_artifacts_rejects_combined_diff_failure(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            failed = SimpleNamespace(returncode=1, stdout="", stderr="diff boom")
+            with mock.patch(
+                "orch.integration_scene.run_git", return_value=failed,
+            ) as runner:
+                with self.assertRaises(OrchError) as ctx:
+                    diff_artifacts(tmp_path / "wt", "base", tmp_path / "runs")
+            self.assertEqual(ctx.exception.code, "integration_failed")
+            self.assertIn("diff boom", ctx.exception.message)
+            self.assertEqual(runner.call_count, 1)
 
 
 if __name__ == "__main__":

@@ -1,12 +1,20 @@
+import fnmatch
 import hashlib
 import json
 import os
 import shutil
+import stat
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .errors import OrchError
 from .util import rmtree_readonly
+
+_PARALLEL_MIN_FILES = 32
+_MAX_HASH_WORKERS = 8
+_CHUNK_SIZE = 1024 * 1024
+_MOUNT_POINT_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
 
 
 def _snapshot_failed(message):
@@ -17,42 +25,151 @@ def _file_digest(path):
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         while True:
-            chunk = handle.read(1024 * 1024)
+            chunk = handle.read(_CHUNK_SIZE)
             if not chunk:
                 break
             digest.update(chunk)
     return digest.hexdigest()
 
 
-def tree_manifest(path):
-    root = Path(path)
-    entries = []
+def normalize_exclude_rule(raw):
+    if not isinstance(raw, str):
+        return None
+    core = raw.strip()
+    dir_only = core.endswith("/")
+    while core.endswith("/"):
+        core = core[:-1].rstrip()
+    if not core:
+        return None
+    return core, dir_only
 
-    def walk(current, prefix=""):
+
+def _exclude_rules(exclude):
+    if not exclude:
+        return ()
+    if isinstance(exclude, str):
+        exclude = [exclude]
+    elif not isinstance(exclude, (list, tuple, set)):
+        return ()
+    rules = []
+    for raw in exclude:
+        normalized = normalize_exclude_rule(raw)
+        if normalized is None:
+            continue
+        rules.append(normalized)
+    return tuple(rules)
+
+
+def _is_excluded(rel_posix, name, is_dir, rules):
+    if not rules:
+        return False
+    for pattern, dir_only in rules:
+        if dir_only and not is_dir:
+            continue
+        if fnmatch.fnmatchcase(rel_posix, pattern) or fnmatch.fnmatchcase(name, pattern):
+            return True
+    return False
+
+
+def _entry_kind(entry):
+    if entry.is_symlink():
+        if os.name == "nt":
+            try:
+                lstat = entry.stat(follow_symlinks=False)
+            except OSError:
+                return "symlink"
+            if getattr(lstat, "st_reparse_tag", None) == _MOUNT_POINT_TAG:
+                return "dir"
+        return "symlink"
+    if entry.is_dir(follow_symlinks=False):
+        return "dir"
+    if entry.is_file(follow_symlinks=False):
+        return "file"
+    return "other"
+
+
+def _digest_for_rel(rel, path):
+    try:
+        return _file_digest(path)
+    except OrchError:
+        raise
+    except OSError as exc:
+        raise _snapshot_failed(f"cannot read {rel}: {exc}") from exc
+
+
+def _hash_workers(file_count):
+    if file_count < _PARALLEL_MIN_FILES:
+        return 1
+    return max(1, min(_MAX_HASH_WORKERS, os.cpu_count() or 1))
+
+
+def _directory_identity(path):
+    info = os.stat(path)
+    if info.st_ino:
+        return ("inode", info.st_dev, info.st_ino)
+    return ("path", os.path.normcase(os.path.realpath(path)))
+
+
+def _fill_digests(files):
+    workers = _hash_workers(len(files))
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [
+                (record, executor.submit(_digest_for_rel, record["path"], fs_path))
+                for record, fs_path in files
+            ]
+            try:
+                for record, future in futures:
+                    record["sha256"] = future.result()
+            except BaseException:
+                for _, future in futures:
+                    future.cancel()
+                raise
+    else:
+        for record, fs_path in files:
+            record["sha256"] = _digest_for_rel(record["path"], fs_path)
+
+
+def _collect_manifest(root, rules):
+    entries = []
+    files = []
+
+    def walk(current, prefix, ancestors):
         try:
             children = list(os.scandir(current))
         except OSError as exc:
             raise _snapshot_failed(f"cannot read directory {current}: {exc}") from exc
         for entry in children:
             rel = f"{prefix}/{entry.name}" if prefix else entry.name
+            rel_posix = rel.replace("\\", "/")
             try:
-                if entry.is_symlink():
+                kind = _entry_kind(entry)
+                if _is_excluded(rel_posix, entry.name, kind == "dir", rules):
+                    continue
+                if kind == "symlink":
                     entries.append({
-                        "path": rel.replace("\\", "/"),
+                        "path": rel_posix,
                         "type": "symlink",
                         "target": os.readlink(entry.path),
                     })
-                elif entry.is_dir(follow_symlinks=False):
-                    entries.append({"path": rel.replace("\\", "/"), "type": "dir"})
-                    walk(entry.path, rel)
-                elif entry.is_file(follow_symlinks=False):
+                elif kind == "dir":
+                    identity = _directory_identity(entry.path)
+                    if identity in ancestors:
+                        raise _snapshot_failed(
+                            f"directory cycle detected: {rel_posix}",
+                        )
+                    entries.append({"path": rel_posix, "type": "dir"})
+                    walk(entry.path, rel, ancestors | {identity})
+                elif kind == "file":
                     stat = entry.stat(follow_symlinks=False)
-                    entries.append({
-                        "path": rel.replace("\\", "/"),
+                    record = {
+                        "path": rel_posix,
                         "type": "file",
-                        "sha256": _file_digest(entry.path),
+                        "sha256": None,
                         "size": stat.st_size,
-                    })
+                    }
+                    entries.append(record)
+                    files.append((record, entry.path))
                 else:
                     raise _snapshot_failed(f"unsupported entry type: {rel}")
             except OrchError:
@@ -60,22 +177,133 @@ def tree_manifest(path):
             except OSError as exc:
                 raise _snapshot_failed(f"cannot read {rel}: {exc}") from exc
 
-    if not root.exists() or not root.is_dir():
-        raise _snapshot_failed(f"snapshot source is not a directory: {root}")
-    walk(root)
+    try:
+        root_identity = _directory_identity(root)
+    except OSError as exc:
+        raise _snapshot_failed(f"cannot read directory {root}: {exc}") from exc
+    walk(root, "", frozenset((root_identity,)))
+    _fill_digests(files)
     entries.sort(key=lambda item: item["path"])
     return entries
 
 
-def tree_hash(path):
-    manifest = tree_manifest(path)
+def _manifest_payload(manifest):
     payload = json.dumps(
         manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     ).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
+    return payload
 
 
-def create_snapshot(source, target):
+def _manifest_hash(manifest):
+    return hashlib.sha256(_manifest_payload(manifest)).hexdigest()
+
+
+def tree_manifest(path, exclude=None):
+    root = Path(path)
+    if not root.exists() or not root.is_dir():
+        raise _snapshot_failed(f"snapshot source is not a directory: {root}")
+    return _collect_manifest(root, _exclude_rules(exclude))
+
+
+def tree_hash(path, exclude=None):
+    return _manifest_hash(tree_manifest(path, exclude=exclude))
+
+
+def _copy_file(src_path, dst_path, rel):
+    try:
+        shutil.copy2(src_path, dst_path)
+    except OrchError:
+        raise
+    except OSError as exc:
+        raise _snapshot_failed(f"cannot copy {rel}: {exc}") from exc
+    except Exception as exc:
+        raise _snapshot_failed(f"cannot copy {rel}: {type(exc).__name__}: {exc}") from exc
+
+
+def _copy_tree(src_root, dst_root, rules, with_hash):
+    entries = []
+    files = []
+    source_meta = []
+
+    def walk(src_dir, dst_dir, prefix, ancestors):
+        try:
+            children = list(os.scandir(src_dir))
+        except OSError as exc:
+            raise _snapshot_failed(f"cannot read directory {src_dir}: {exc}") from exc
+        for entry in children:
+            rel = f"{prefix}/{entry.name}" if prefix else entry.name
+            rel_posix = rel.replace("\\", "/")
+            dst_path = os.path.join(dst_dir, entry.name)
+            try:
+                kind = _entry_kind(entry)
+                if _is_excluded(rel_posix, entry.name, kind == "dir", rules):
+                    continue
+                if kind == "symlink":
+                    target = os.readlink(entry.path)
+                    os.symlink(target, dst_path)
+                    if with_hash:
+                        entries.append({
+                            "path": rel_posix,
+                            "type": "symlink",
+                            "target": target,
+                        })
+                elif kind == "dir":
+                    identity = _directory_identity(entry.path)
+                    if identity in ancestors:
+                        raise _snapshot_failed(
+                            f"directory cycle detected: {rel_posix}",
+                        )
+                    os.mkdir(dst_path)
+                    if with_hash:
+                        entries.append({"path": rel_posix, "type": "dir"})
+                    walk(entry.path, dst_path, rel, ancestors | {identity})
+                    shutil.copystat(entry.path, dst_path)
+                elif kind == "file":
+                    if with_hash:
+                        stat = entry.stat(follow_symlinks=False)
+                        _copy_file(entry.path, dst_path, rel)
+                        record = {
+                            "path": rel_posix,
+                            "type": "file",
+                            "sha256": None,
+                            "size": stat.st_size,
+                        }
+                        entries.append(record)
+                        files.append((record, entry.path))
+                        source_meta.append((
+                            rel_posix, entry.path, stat.st_size, stat.st_mtime_ns,
+                        ))
+                    else:
+                        _copy_file(entry.path, dst_path, rel)
+                else:
+                    raise _snapshot_failed(f"unsupported entry type: {rel}")
+            except OrchError:
+                raise
+            except OSError as exc:
+                raise _snapshot_failed(f"cannot copy {rel}: {exc}") from exc
+
+    try:
+        root_identity = _directory_identity(src_root)
+    except OSError as exc:
+        raise _snapshot_failed(f"cannot read directory {src_root}: {exc}") from exc
+    walk(src_root, dst_root, "", frozenset((root_identity,)))
+    if not with_hash:
+        return None
+    _fill_digests(files)
+    for rel_posix, src_path, size, mtime_ns in source_meta:
+        try:
+            current = os.stat(src_path)
+        except OSError as exc:
+            raise _snapshot_failed(
+                f"source changed during snapshot: {rel_posix}: {exc}",
+            ) from exc
+        if (current.st_size, current.st_mtime_ns) != (size, mtime_ns):
+            raise _snapshot_failed(f"source changed during snapshot: {rel_posix}")
+    entries.sort(key=lambda item: item["path"])
+    return entries
+
+
+def create_snapshot(source, target, *, exclude=None, with_hash=False):
     src = Path(source).resolve()
     dst = Path(target).resolve()
     if dst == src or src in dst.parents:
@@ -84,10 +312,16 @@ def create_snapshot(source, target):
         raise _snapshot_failed(f"snapshot target already exists: {dst}")
     if not src.is_dir():
         raise _snapshot_failed(f"snapshot source is not a directory: {src}")
+    rules = _exclude_rules(exclude)
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.parent / f".{dst.name}.snapshot-{uuid.uuid4().hex[:10]}"
+    baseline = None
     try:
-        shutil.copytree(src, tmp, symlinks=True)
+        os.makedirs(tmp, exist_ok=False)
+        entries = _copy_tree(src, tmp, rules, with_hash)
+        shutil.copystat(src, tmp)
+        if with_hash:
+            baseline = _manifest_hash(entries)
         os.replace(tmp, dst)
     except Exception as exc:
         try:
@@ -97,6 +331,8 @@ def create_snapshot(source, target):
         if isinstance(exc, OrchError):
             raise
         raise _snapshot_failed(f"snapshot copy failed: {type(exc).__name__}: {exc}") from exc
+    if with_hash:
+        return dst, baseline
     return dst
 
 

@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 
 from .errors import OrchError
+from .git_ops import split_stat_patch
 from .security import redact
 from .util import run_git, write_text
 
@@ -39,7 +40,10 @@ def write_result_files(home, group_id, result):
 
 
 def diff_artifacts(wt, base_commit, runs):
-    diff = run_git(["diff", f"{base_commit}..HEAD"], cwd=wt, timeout=60)
+    diff = run_git(
+        ["diff", "--no-color", "--stat", "--patch", f"{base_commit}..HEAD"],
+        cwd=wt, timeout=60,
+    )
     if diff.returncode != 0:
         raise OrchError(
             "integration_failed",
@@ -51,15 +55,10 @@ def diff_artifacts(wt, base_commit, runs):
             "integration_failed",
             redact((names.stderr or names.stdout or "git diff --name-only failed").strip()[:500]),
         )
-    stat = run_git(["diff", "--stat", f"{base_commit}..HEAD"], cwd=wt, timeout=60)
-    if stat.returncode != 0:
-        raise OrchError(
-            "integration_failed",
-            redact((stat.stderr or stat.stdout or "git diff --stat failed").strip()[:500]),
-        )
+    stat_text, patch_text = split_stat_patch(diff.stdout or "")
     changed = [line.strip() for line in names.stdout.splitlines() if line.strip()]
-    write_text(runs / "diff.patch", redact(diff.stdout))
-    return changed, stat.stdout.strip()
+    write_text(runs / "diff.patch", redact(patch_text))
+    return changed, stat_text
 
 
 def _resolve_commit(project_path, ref):

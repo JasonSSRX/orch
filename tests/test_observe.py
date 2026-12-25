@@ -2,6 +2,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from helpers import (
     create_project, execute_sql, orch_json, run_orch, submit, temp_dir,
@@ -278,6 +279,86 @@ class TaskLogsTest(unittest.TestCase):
                 home, ["task", "logs", "task_noturn"], expect_ok=False,
             )
             self.assertEqual(data["error"]["code"], "not_found")
+
+
+class TailFileTest(unittest.TestCase):
+    def test_tail_file_missing_empty_and_no_trailing_newline(self):
+        from orch.observe_ops import _tail_file
+
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            self.assertEqual(_tail_file(tmp_path / "missing.log", 3), ("", False))
+            empty = tmp_path / "empty.log"
+            empty.write_bytes(b"")
+            self.assertEqual(_tail_file(empty, 3), ("", False))
+            no_nl = tmp_path / "no_nl.log"
+            no_nl.write_text("first\nsecond\nthird", encoding="utf-8", newline="\n")
+            self.assertEqual(_tail_file(no_nl, 2), ("second\nthird", True))
+            self.assertEqual(_tail_file(no_nl, 3), ("first\nsecond\nthird", False))
+            self.assertEqual(_tail_file(no_nl, 5), ("first\nsecond\nthird", False))
+            with_nl = tmp_path / "with_nl.log"
+            with_nl.write_text("a\nb\n", encoding="utf-8", newline="\n")
+            self.assertEqual(_tail_file(with_nl, 2), ("a\nb", False))
+            self.assertEqual(_tail_file(with_nl, 1), ("b", True))
+
+    def test_tail_file_large_file_seeks_without_read_text(self):
+        from orch.observe_ops import _tail_file
+
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            path = tmp_path / "big.log"
+            lines = [f"line-{i:05d}-" + ("x" * 70) for i in range(2000)]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+            self.assertGreater(path.stat().st_size, 64 * 1024)
+            with mock.patch.object(
+                Path, "read_text", side_effect=AssertionError("read_text called"),
+            ):
+                text, truncated = _tail_file(path, 4)
+                full, full_truncated = _tail_file(path, len(lines))
+            self.assertTrue(truncated)
+            self.assertEqual(text, "\n".join(lines[-4:]))
+            self.assertFalse(full_truncated)
+            self.assertEqual(full, "\n".join(lines))
+
+            no_nl_big = tmp_path / "no_nl_big.log"
+            no_nl_big.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+            self.assertGreater(no_nl_big.stat().st_size, 64 * 1024)
+            with mock.patch.object(
+                Path, "read_text", side_effect=AssertionError("read_text called"),
+            ):
+                no_nl_text, no_nl_truncated = _tail_file(no_nl_big, 3)
+            self.assertEqual(no_nl_text, "\n".join(lines[-3:]))
+            self.assertTrue(no_nl_truncated)
+
+            long_line = "z" * (70 * 1024)
+            long_tail = tmp_path / "long_tail.log"
+            long_tail.write_text("short\n" + long_line + "\n", encoding="utf-8", newline="\n")
+            with mock.patch.object(
+                Path, "read_text", side_effect=AssertionError("read_text called"),
+            ):
+                text, truncated = _tail_file(long_tail, 1)
+            self.assertEqual(text, long_line)
+            self.assertTrue(truncated)
+
+    def test_tail_file_handles_utf8_multibyte_chunk_boundary(self):
+        from orch.observe_ops import _tail_file
+
+        with temp_dir() as tmp:
+            path = Path(tmp) / "utf8.log"
+            tail_lines = ["尾部一：你好世界", "尾部二：🚀完成"]
+            tail_section = "\n" + "\n".join(tail_lines) + "\n"
+            prefix_len = 64 * 1024 - len(tail_section.encode("utf-8")) + 1
+            prefix = "中" * (prefix_len // 3) + "a" * (prefix_len % 3)
+            raw = (prefix + tail_section).encode("utf-8")
+            self.assertGreater(len(raw), 64 * 1024)
+            self.assertEqual(raw[len(raw) - 64 * 1024] & 0xC0, 0x80)
+            path.write_bytes(raw)
+            with mock.patch.object(
+                Path, "read_text", side_effect=AssertionError("read_text called"),
+            ):
+                text, truncated = _tail_file(path, 2)
+            self.assertEqual(text, "\n".join(tail_lines))
+            self.assertTrue(truncated)
 
 
 if __name__ == "__main__":

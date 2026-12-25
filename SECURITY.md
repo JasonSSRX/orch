@@ -35,6 +35,9 @@
 
 - git 只读任务使用 detached worktree 并做 fail-closed 检查；检测到任何文件变化、HEAD 变化或检查失败都会标记 `readonly_violation`。
 - folder 项目只允许只读任务；默认复制快照执行。`[folders] readonly_mode = "hash"` 为回退模式，在原目录执行且只做前后摘要校验，不提供写入隔离。
+- folder 只读快照准备期间要求源目录不被并发修改；`copy` 模式使用 `copy2` 复制（复制失败由 copy2 异常包装为 `snapshot_failed`）并对稳定 source 计算哈希，若哈希前后发现源文件大小/mtime 变化，会清理临时快照并以 `snapshot_failed` 失败，不静默生成不一致基线。
+- folder 只读快照的 `[folders] exclude` 命中项既不复制，也不进入 hash 基线或 `finalize_readonly` 校验；对这些路径的修改不会触发 `readonly_violation`。`exclude` 只按遍历到的逻辑相对路径/basename 匹配，不识别同一对象的其他路径别名（如指向被排除子树的 junction 或硬链接），因此不得将需要保护的目录或 agent 可写目录配置为排除项，也不要在受保护目录放置指向被排除子树的 junction。
+- folder 快照按目录递归复制/哈希 Windows junction；指向源目录外部的 junction 会被纳入读取/复制范围，不建议在受保护目录放置指向外部或祖先的 junction；检测到目录环会以 `snapshot_failed` 失败。
 - 任务在独立 worktree/分支或目录快照中执行；orch 不自动合并主分支、不自动 push、不自动解决冲突。
 - `task cleanup` / `task prune` 不删除 git 分支、`runs/`、`state.db` 行、`agents/` 或 `advisors/`。
 - orch 控制层自身不访问网络；被调用的外部 agent CLI 可能访问网络，请自行评估其权限与配置。

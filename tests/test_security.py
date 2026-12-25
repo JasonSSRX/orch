@@ -13,9 +13,10 @@ FAKE_SECRET = "sk-test-secret-1234567890"
 
 class SecurityTest(unittest.TestCase):
     def test_redact_patterns_and_minimal_env(self):
-        from orch.security import minimal_env, redact
+        from orch.security import clear_secret_cache, minimal_env, redact
         old = os.environ.get("DEEPSEEK_API_KEY")
         os.environ["DEEPSEEK_API_KEY"] = FAKE_SECRET
+        clear_secret_cache()
         try:
             text = f"key={FAKE_SECRET} also Bearer abcdefgh12345 and api_key: 1234567890"
             cleaned = redact(text)
@@ -31,6 +32,7 @@ class SecurityTest(unittest.TestCase):
                 os.environ.pop("DEEPSEEK_API_KEY", None)
             else:
                 os.environ["DEEPSEEK_API_KEY"] = old
+            clear_secret_cache()
 
     def test_fake_secret_never_persisted_anywhere(self):
         with temp_dir() as tmp:
@@ -197,6 +199,7 @@ class SecurityTest(unittest.TestCase):
         old_other = os.environ.get("ORCH_TEST_SECRET")
         os.environ["DEEPSEEK_API_KEY"] = FAKE_SECRET
         os.environ["ORCH_TEST_SECRET"] = unrelated
+        security.clear_secret_cache()
         try:
             with mock.patch.dict(sys.modules, {"winreg": None}):
                 default_env = agent_env()
@@ -225,6 +228,51 @@ class SecurityTest(unittest.TestCase):
                 os.environ.pop("ORCH_TEST_SECRET", None)
             else:
                 os.environ["ORCH_TEST_SECRET"] = old_other
+            security.clear_secret_cache()
+
+    def test_redact_caches_secret_values_and_clears_after_env_change(self):
+        import orch.security as security
+
+        first = "cache-secret-value-111111"
+        second = "cache-secret-value-222222"
+        old = os.environ.get("ORCH_TEST_CACHE_SECRET")
+        security.clear_secret_cache()
+        try:
+            os.environ["ORCH_TEST_CACHE_SECRET"] = first
+            with mock.patch.object(
+                security, "_compute_secret_values",
+                wraps=security._compute_secret_values,
+            ) as compute:
+                for _ in range(3):
+                    cleaned = security.redact(
+                        f"value={first} sk-pattern1234567890 "
+                        f"Bearer bearer12345678 api_key: apikey12345678"
+                    )
+                    self.assertNotIn(first, cleaned)
+                    self.assertNotIn("sk-pattern1234567890", cleaned)
+                    self.assertNotIn("bearer12345678", cleaned)
+                    self.assertNotIn("apikey12345678", cleaned)
+                    self.assertIn("[REDACTED]", cleaned)
+                self.assertEqual(compute.call_count, 1)
+                self.assertIn(first, security.secret_values())
+                self.assertEqual(compute.call_count, 1)
+
+            os.environ["ORCH_TEST_CACHE_SECRET"] = second
+            security.clear_secret_cache()
+            with mock.patch.object(
+                security, "_compute_secret_values",
+                wraps=security._compute_secret_values,
+            ) as compute:
+                cleaned = security.redact(f"{second} and {first}")
+                self.assertNotIn(second, cleaned)
+                self.assertIn(first, cleaned)
+                self.assertEqual(compute.call_count, 1)
+        finally:
+            if old is None:
+                os.environ.pop("ORCH_TEST_CACHE_SECRET", None)
+            else:
+                os.environ["ORCH_TEST_CACHE_SECRET"] = old
+            security.clear_secret_cache()
 
 
 if __name__ == "__main__":

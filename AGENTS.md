@@ -32,7 +32,7 @@
 - 不允许跳过失败的 lint、forbidden-path、文件行数或测试检查。
 - `*.py` 单文件不超过 500 行；不修改 `scripts/check.ps1` 放宽门禁，不删除或跳过失败测试。
 - 仓库守卫由 `tests/test_repo_guards.py` 自动检查（架构边界、文档同步、版本/白名单/链接等），随 `scripts/check.ps1` 执行。
-- 发布相关改动额外运行：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist` 与 `pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.3-win64.zip`。
+- 发布相关改动额外运行：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist` 与 `pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.4-win64.zip`。
 
 ## 禁止事项
 

@@ -302,12 +302,14 @@ class ReadonlyIsolationTest(unittest.TestCase):
                 self.assertEqual(list((home / "worktrees").iterdir()), [])
 
                 args2 = _submit_args(folder["id"], prompt, title="hash boom")
+                hash_cfg = load_config(home)
+                hash_cfg["folders"]["readonly_mode"] = "hash"
                 with mock.patch(
                     "orch.readonly_ops.tree_hash",
                     side_effect=OrchError("snapshot_failed", "hash boom"),
                 ):
                     with self.assertRaises(OrchError) as ctx2:
-                        submit_task(conn, cfg, home, args2)
+                        submit_task(conn, hash_cfg, home, args2)
                 self.assertEqual(ctx2.exception.code, "snapshot_failed")
                 counts2 = query_rows(
                     home,

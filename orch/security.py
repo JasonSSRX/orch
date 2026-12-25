@@ -1,5 +1,6 @@
 import os
 import re
+import threading
 
 SENSITIVE_NAME_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)", re.IGNORECASE)
 REDACT_PATTERNS = [
@@ -16,13 +17,44 @@ MINIMAL_ENV_KEYS = (
     "PYTHONNOUSERSITE",
 )
 
+_secret_cache = None
+_secret_lock = threading.Lock()
 
-def secret_values():
+
+def _compute_secret_values():
     found = set()
     for name, value in os.environ.items():
         if isinstance(value, str) and len(value) >= 8 and SENSITIVE_NAME_RE.search(name):
             found.add(value)
-    return sorted(found, key=len, reverse=True)
+    return tuple(sorted(found, key=len, reverse=True))
+
+
+def clear_secret_cache():
+    global _secret_cache
+    with _secret_lock:
+        _secret_cache = None
+
+
+def refresh_secret_cache():
+    global _secret_cache
+    with _secret_lock:
+        _secret_cache = _compute_secret_values()
+        return list(_secret_cache)
+
+
+def _cached_secret_values():
+    global _secret_cache
+    cached = _secret_cache
+    if cached is not None:
+        return cached
+    with _secret_lock:
+        if _secret_cache is None:
+            _secret_cache = _compute_secret_values()
+        return _secret_cache
+
+
+def secret_values():
+    return list(_cached_secret_values())
 
 
 def redact(text):
@@ -31,7 +63,7 @@ def redact(text):
     if not isinstance(text, str):
         text = str(text)
     out = text
-    for value in secret_values():
+    for value in _cached_secret_values():
         if value and value in out:
             out = out.replace(value, REDACTED)
     for pattern in REDACT_PATTERNS:

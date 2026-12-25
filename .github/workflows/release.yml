@@ -1,7 +1,7 @@
 name: Release
 
 # 推送 v* tag 时自动构建、验证并发布 GitHub Release。
-# tag 必须与 orch/__init__.py 的 __version__ 一致（例如 0.2.3 对应 v0.2.3）。
+# tag 必须与 orch/__init__.py 的 __version__ 一致（例如 0.2.4 对应 v0.2.4）。
 # 无需额外 secrets：使用内置 GITHUB_TOKEN（contents: write）。
 # 重复运行是幂等的：已有 Release 时用 --clobber 覆盖上传附件。
 

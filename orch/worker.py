@@ -20,7 +20,7 @@ from .security import agent_env, redact, redact_obj
 from .task_ops import owns_turn, reconcile_dead_workers
 from .util import append_text_safe, now_iso, write_text
 from .util import run_git as _util_run_git
-from .worker_helpers import fail_worker_error, run_setup as _run_setup
+from .worker_helpers import StreamLogPump, fail_worker_error, run_setup as _run_setup
 
 run_git = _util_run_git
 
@@ -187,7 +187,7 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
     agent_token = None
     agent_job = create_anonymous_job()
     stdout_lines = []
-    threads = []
+    log_pumps = []
     timed_out = cancelled = ownership_lost = False
 
     def terminate_agent():
@@ -226,20 +226,10 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
             events_path = run_dir / "events.jsonl"
             stderr_path = run_dir / "stderr.log"
 
-            def read_stdout():
-                with open(events_path, "w", encoding="utf-8", newline="\n") as handle:
-                    for line in proc.stdout:
-                        safe = redact(line)
-                        stdout_lines.append(safe)
-                        handle.write(safe if safe.endswith("\n") else safe + "\n")
-                        handle.flush()
-
-            def read_stderr():
-                with open(stderr_path, "w", encoding="utf-8", newline="\n") as handle:
-                    for line in proc.stderr:
-                        safe = redact(line)
-                        handle.write(safe if safe.endswith("\n") else safe + "\n")
-                        handle.flush()
+            stdout_pump = StreamLogPump(proc.stdout, events_path, collected=stdout_lines)
+            log_pumps.append(stdout_pump)
+            stderr_pump = StreamLogPump(proc.stderr, stderr_path)
+            log_pumps.append(stderr_pump)
 
             def write_stdin():
                 try:
@@ -251,12 +241,6 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
                 except Exception:
                     pass
 
-            threads = [
-                threading.Thread(target=read_stdout, daemon=True),
-                threading.Thread(target=read_stderr, daemon=True),
-            ]
-            for thread in threads:
-                thread.start()
             if stdin_text is not None:
                 threading.Thread(target=write_stdin, daemon=True).start()
 
@@ -297,14 +281,23 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 pass
-        join_deadline = time.monotonic() + 5.0
-        for thread in threads:
-            thread.join(timeout=max(0.0, join_deadline - time.monotonic()))
     except Exception:
         if proc is not None:
-            terminate_agent()
+            try:
+                terminate_agent()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
         raise
     finally:
+        for pump in log_pumps:
+            try:
+                pump.close(timeout=5.0)
+            except Exception:
+                pass
         if agent_job:
             close_job_handle(agent_job)
             agent_job = None

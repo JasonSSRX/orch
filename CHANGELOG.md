@@ -2,6 +2,18 @@
 
 本项目的所有重要变更都记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.2.4] - 2026-12-26
+
+### Added
+
+- folder 只读快照 `[folders] exclude` 配置（默认 `[]`）：支持按 POSIX 相对路径或任意一层 basename 的 `fnmatch` 模式排除文件、目录整棵子树与通配（如 `.git/`、`node_modules/`、`*.pyc`），copy 快照、hash 模式 baseline 与 `finalize_readonly` 校验共用同一份 exclude 并记录在 `isolation.json`，旧任务缺少该键按 `[]` 兼容；配置校验与运行时共用归一化（去除首尾空白与末尾 `/`，如 `cache /`、`cache/ `、` cache/` 均归一化为目录规则 `cache`），非法配置（含非字符串列表、空串、纯空白或仅斜杠）返回 `config_invalid`（键名 `folders.exclude`）。
+
+### Changed
+
+- 文件 I/O 与 git 收尾性能优化：`orch.security.redact()` 在同一进程缓存敏感环境变量值，并提供 `clear_secret_cache()` / `refresh_secret_cache()` 显式刷新入口；worker 的 stdout/stderr 日志改为约 64KB 缓冲 + 约 0.2s 周期批量 flush，保留逐行脱敏与退出/异常时的完整写盘，超时收尾时停止继续收集并保证已收集行与落盘一致；`task logs --tail` 从文件末尾按块 seek 读取，不再整文件读入；`finalize_git` 改用 `git add -A` + `git diff --cached --quiet` 判断变化，并将 `git diff --stat` 与 `git diff --patch` 合并为单次调用（显式 `--no-color` 且解析 helper 兼容 ANSI 彩色输入）；group 集成的 `diff_artifacts` 同样合并 diff 调用并复用解析 helper。
+- folder 只读快照性能优化与安全边界：copy 阶段使用 `shutil.copy2`（恢复 Windows CopyFile2 快速路径与 copy2 元数据，复制失败由 copy2 异常包装为 `snapshot_failed` 且含相对路径）；`with_hash=True` 在复制完成后对稳定的 source 计算 SHA256 并构建 manifest，不再立即读取或 `stat` 新写入的 destination，`with_hash=False` 跳过哈希与 manifest 构建；准备期间要求源目录不被并发修改，哈希后复核源文件 `(st_size, st_mtime_ns)`，变化时清理临时快照并抛 `snapshot_failed`（`source changed during snapshot`），不静默生成不一致基线；`tree_manifest` / `tree_hash` 与 source 哈希在文件数 ≥32 时使用最多 `min(8, CPU 数)` 个标准库线程并行，小目录保持串行，条目排序、哈希值与 `snapshot_failed` 错误语义不变；Windows junction 按目录递归复制与哈希（不视为 symlink），维护祖先目录身份栈检测目录环并以 `snapshot_failed` 失败，并行哈希出错时取消其余待执行 futures；快照元数据契约明确为 copy 阶段用 `copy2`/`copystat` 保留权限/时间，manifest 与完成校验只覆盖内容/路径结构，不承诺 NTFS 扩展元数据；同步更新 `SECURITY.md` 的 exclude/junction 与并发修改隔离边界说明。
+- 版本升至 `0.2.4`，同步代码、配置、文档与测试中的当前版本引用；历史 `0.2.3` 及更早条目保留。
+
 ## [0.2.3] - 2026-12-25
 
 ### Changed

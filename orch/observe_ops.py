@@ -1,3 +1,4 @@
+import os
 import time
 from pathlib import Path
 
@@ -7,6 +8,8 @@ from .security import redact
 from .task_ops import task_result, task_status
 from .tasks import TERMINAL_STATUSES, get_task, latest_turn
 from .util import parse_duration
+
+TAIL_CHUNK_SIZE = 64 * 1024
 
 
 def wait_task(conn, cfg, home, task_id, timeout="30m"):
@@ -42,11 +45,30 @@ def wait_task(conn, cfg, home, task_id, timeout="30m"):
 
 def _tail_file(path, tail):
     try:
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        with open(Path(path), "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            if size == 0:
+                return "", False
+            handle.seek(size - 1)
+            ends_with_newline = handle.read(1) == b"\n"
+            needed_newlines = tail + 1 if ends_with_newline else tail
+            chunks = []
+            newlines = 0
+            position = size
+            while position > 0 and newlines < needed_newlines:
+                read_size = min(TAIL_CHUNK_SIZE, position)
+                position -= read_size
+                handle.seek(position)
+                chunk = handle.read(read_size)
+                chunks.append(chunk)
+                newlines += chunk.count(b"\n")
+            raw = b"".join(reversed(chunks))
     except OSError:
-        text = ""
+        return "", False
+    text = raw.decode("utf-8", errors="replace")
     lines = text.splitlines()
-    truncated = len(lines) > tail
+    truncated = position > 0 or len(lines) > tail
     kept = lines[-tail:]
     return redact("\n".join(kept)), truncated
 

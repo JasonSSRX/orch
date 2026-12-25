@@ -11,12 +11,14 @@ from .util import GIT_IDENTITY, load_json, run_git as _util_run_git, slugify, wr
 run_git = _util_run_git
 
 
-def create_snapshot(source, target):
-    return folder_ops.create_snapshot(source, target)
+def create_snapshot(source, target, *, exclude=None, with_hash=False):
+    return folder_ops.create_snapshot(
+        source, target, exclude=exclude, with_hash=with_hash,
+    )
 
 
-def tree_hash(path):
-    return folder_ops.tree_hash(path)
+def tree_hash(path, exclude=None):
+    return folder_ops.tree_hash(path, exclude=exclude)
 
 
 def remove_snapshot(path, home=None):
@@ -106,14 +108,20 @@ def prepare_folder_isolation(project, cfg, home, task_id, permission):
         return result
     folders = (cfg or {}).get("folders") or {}
     mode = str(folders.get("readonly_mode") or "copy")
+    exclude = folders.get("exclude") or []
+    if not isinstance(exclude, list):
+        exclude = []
     if mode == "hash":
         try:
-            baseline = tree_hash(project["path"])
-            write_isolation(home, task_id, {
+            baseline = tree_hash(project["path"], exclude=exclude)
+            payload = {
                 "mode": "hash",
                 "guarantee": "detected_only",
                 "baseline_hash": baseline,
-            })
+            }
+            if exclude:
+                payload["exclude"] = list(exclude)
+            write_isolation(home, task_id, payload)
         except Exception as exc:
             shutil.rmtree(Path(home) / "runs" / task_id, ignore_errors=True)
             if isinstance(exc, OrchError) and exc.code == "snapshot_failed":
@@ -126,16 +134,20 @@ def prepare_folder_isolation(project, cfg, home, task_id, permission):
     target = Path(home) / "worktrees" / project["id"] / task_id
     created = False
     try:
-        create_snapshot(project["path"], target)
+        _, baseline = create_snapshot(
+            project["path"], target, exclude=exclude, with_hash=True,
+        )
         created = True
         result["snapshot_created"] = True
-        baseline = tree_hash(target)
-        write_isolation(home, task_id, {
+        payload = {
             "mode": "copy",
             "guarantee": "snapshot_copy",
             "baseline_hash": baseline,
             "source": project["path"],
-        })
+        }
+        if exclude:
+            payload["exclude"] = list(exclude)
+        write_isolation(home, task_id, payload)
     except Exception as exc:
         if created:
             remove_snapshot(target, home=home)
@@ -231,12 +243,15 @@ def finalize_readonly(project, task, home, run_dir):
         info = read_isolation(home, task["id"])
         mode = str(info.get("mode") or "copy")
         baseline = info.get("baseline_hash")
+        exclude = info.get("exclude") or []
+        if not isinstance(exclude, list):
+            exclude = []
         if not baseline:
             errors.append("isolation metadata missing baseline_hash")
             violation = True
         else:
             try:
-                current = tree_hash(cwd)
+                current = tree_hash(cwd, exclude=exclude)
                 violation = current != baseline
             except Exception as exc:
                 errors.append(f"readonly tree hash failed: {type(exc).__name__}: {exc}")

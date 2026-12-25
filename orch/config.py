@@ -11,6 +11,7 @@ from .adapters import (
     validate_agent_config,
 )
 from .errors import OrchError
+from .folder_ops import normalize_exclude_rule
 
 MIN_PYTHON = (3, 11)
 
@@ -43,7 +44,7 @@ DEFAULT_CONFIG = {
         "snapshot_no_verify": True,
         "snapshot_no_gpg_sign": True,
     },
-    "folders": {"readonly_mode": "copy"},
+    "folders": {"readonly_mode": "copy", "exclude": []},
     "cli": {"preview_chars": 6000},
     "retention": {
         "keep_days": 14,
@@ -74,6 +75,7 @@ snapshot_no_gpg_sign = true
 
 [folders]
 readonly_mode = "copy"
+exclude = []
 
 [cli]
 preview_chars = 6000
@@ -228,6 +230,12 @@ def _validate_config(cfg):
         _config_error("folders", "must be a table")
     if folders.get("readonly_mode") not in ("copy", "hash"):
         _config_error("folders.readonly_mode", 'must be "copy" or "hash"')
+    exclude = folders.get("exclude")
+    if not isinstance(exclude, list) or not all(isinstance(x, str) for x in exclude):
+        _config_error("folders.exclude", "must be a list of strings")
+    for item in exclude:
+        if normalize_exclude_rule(item) is None:
+            _config_error("folders.exclude", "items must be non-empty strings")
     cli = cfg.get("cli")
     if not isinstance(cli, dict):
         _config_error("cli", "must be a table")

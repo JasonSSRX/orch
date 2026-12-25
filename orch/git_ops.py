@@ -1,8 +1,17 @@
+import re
 import shutil
 from pathlib import Path
 
 from .security import redact
 from .util import GIT_IDENTITY, rmtree_readonly, run_git, write_text
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_DIFF_HEADERS = ("diff --git ", "diff --cc ", "diff --combined ")
+_PATCH_PREFIXES = (
+    "--- ", "+++ ", "@@", "Binary files ", "index ", "new file mode ",
+    "deleted file mode ", "old mode ", "new mode ", "similarity index ",
+    "rename from ", "rename to ", "copy from ", "copy to ",
+)
 
 
 def _git_flag(cfg, key):
@@ -13,6 +22,39 @@ def _git_flag(cfg, key):
         return True
     value = section.get(key, True)
     return bool(value)
+
+
+def _strip_ansi(text):
+    return _ANSI_ESCAPE_RE.sub("", text) if "\x1b" in text else text
+
+
+def split_stat_patch(output):
+    """Split `git diff --stat --patch` output into (stat_text, patch_text)."""
+    if not output:
+        return "", ""
+    text = str(output)
+    plain = _strip_ansi(text)
+    colored = plain != text
+    offset = 0
+    plain_offset = 0
+    for raw_line, plain_line in zip(
+        text.splitlines(keepends=True), plain.splitlines(keepends=True),
+    ):
+        if plain_line.startswith(_DIFF_HEADERS):
+            if colored and not raw_line.startswith(_DIFF_HEADERS):
+                return plain[:plain_offset].strip(), plain[plain_offset:]
+            return text[:offset].strip(), text[offset:]
+        offset += len(raw_line)
+        plain_offset += len(plain_line)
+    stripped_raw = text.lstrip("\r\n")
+    stripped_plain = plain.lstrip("\r\n")
+    if stripped_plain.startswith(_PATCH_PREFIXES):
+        if colored and not stripped_raw.startswith(_PATCH_PREFIXES):
+            return "", plain
+        return "", text
+    if colored:
+        return plain.strip(), ""
+    return text.strip(), ""
 
 
 def finalize_git(task, run_dir, cfg=None, git_runner=None):
@@ -37,35 +79,41 @@ def finalize_git(task, run_dir, cfg=None, git_runner=None):
     def call(args, timeout=60):
         return runner(GIT_IDENTITY + args, cwd=worktree, timeout=timeout)
 
-    status = call(["status", "--porcelain"])
-    if status.returncode != 0:
-        errors.append(f"git status failed: {(status.stderr or '').strip()[:300]}")
-    elif task.get("permission") == "read-only" or not (status.stdout or "").strip():
+    if task.get("permission") == "read-only":
         commit_ok = True
     else:
         add = call(["add", "-A"])
         if add.returncode != 0:
             errors.append(f"git add failed: {(add.stderr or '').strip()[:300]}")
         else:
-            flags = []
-            if _git_flag(cfg, "snapshot_no_verify"):
-                flags.append("--no-verify")
-            if _git_flag(cfg, "snapshot_no_gpg_sign"):
-                flags.append("--no-gpg-sign")
-            title = redact(task.get("title") or "")
-            message = f"task: {task['id']} {title}"
-            commit = call(["commit"] + flags + ["-m", message])
-            if commit.returncode != 0:
-                errors.append(f"git commit failed: {(commit.stderr or '').strip()[:300]}")
-            else:
+            cached = call(["diff", "--cached", "--quiet"])
+            if cached.returncode == 0:
                 commit_ok = True
+            elif cached.returncode == 1:
+                flags = []
+                if _git_flag(cfg, "snapshot_no_verify"):
+                    flags.append("--no-verify")
+                if _git_flag(cfg, "snapshot_no_gpg_sign"):
+                    flags.append("--no-gpg-sign")
+                title = redact(task.get("title") or "")
+                message = f"task: {task['id']} {title}"
+                commit = call(["commit"] + flags + ["-m", message])
+                if commit.returncode != 0:
+                    errors.append(f"git commit failed: {(commit.stderr or '').strip()[:300]}")
+                else:
+                    commit_ok = True
+            else:
+                detail = (cached.stderr or cached.stdout or "").strip()[:300]
+                errors.append(f"git diff --cached --quiet failed: {detail}")
 
     base_commit = task.get("base_commit")
     if base_commit:
         revision = f"{base_commit}..HEAD" if commit_ok else base_commit
-        diff = call(["diff", revision])
+        diff = call(["diff", "--no-color", "--stat", "--patch", revision])
         if diff.returncode == 0:
-            result["diff_text"] = redact(diff.stdout or "")
+            stat_text, patch_text = split_stat_patch(diff.stdout or "")
+            result["diff_stat"] = stat_text
+            result["diff_text"] = redact(patch_text)
         else:
             errors.append(f"git diff failed: {(diff.stderr or '').strip()[:300]}")
         names = call(["diff", "--name-only", revision])
@@ -75,11 +123,6 @@ def finalize_git(task, run_dir, cfg=None, git_runner=None):
             ]
         else:
             errors.append(f"git diff --name-only failed: {(names.stderr or '').strip()[:300]}")
-        stat = call(["diff", "--stat", revision])
-        if stat.returncode == 0:
-            result["diff_stat"] = (stat.stdout or "").strip()
-        else:
-            errors.append(f"git diff --stat failed: {(stat.stderr or '').strip()[:300]}")
 
     try:
         write_text(Path(run_dir) / "diff.patch", result["diff_text"])

@@ -101,7 +101,7 @@ class TaskStatusObserveTest(unittest.TestCase):
             self.assertIsNotNone(running, "task never reached running")
             initial_updated = running["heartbeat_at"]
             self.assertIsInstance(running["heartbeat_age_sec"], int)
-            self.assertGreaterEqual(running["elapsed_sec"], 0)
+            self.assertIsInstance(running["elapsed_sec"], int)
             refreshed = None
             deadline = time.time() + 15
             while time.time() < deadline:

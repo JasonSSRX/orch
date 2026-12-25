@@ -1,8 +1,10 @@
 """仓库守卫：守住核心层适配器边界、禁止自动 push、版本/文档/发布白名单一致。"""
 
 import ast
+import html
 import re
 import tomllib
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -69,11 +71,16 @@ def _outside_fences(text):
 
 
 def _slugify(heading):
-    text = re.sub(r"`([^`]*)`", r"\1", heading)
+    text = html.unescape(heading)
+    text = re.sub(r"`([^`]*)`", r"\1", text)
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
     text = text.strip().lower()
-    text = re.sub(r"[^\w -]", "", text, flags=re.UNICODE)
-    return text.replace(" ", "-")
+    kept = []
+    for ch in text:
+        category = unicodedata.category(ch)
+        if ch in " -" or category[0] in ("L", "N", "M") or category == "Pc":
+            kept.append(ch)
+    return "".join(kept).replace(" ", "-")
 
 
 def _heading_slug_list(text):
@@ -127,7 +134,7 @@ def _stale_version_refs(text, version):
         for match in VERSION_RE.finditer(line):
             token = match.group(0)
             before = line[:match.start()].rstrip()
-            if before.endswith(("<", "<=", ">", ">=", "~", "^")):
+            if before.endswith(("<", "<=", ">", ">=", "~", "~=", "^")):
                 continue
             if token != version:
                 stale.append((lineno, token))
@@ -194,6 +201,30 @@ def _core_agent_binding_offenders(source):
     return sorted(offenders)
 
 
+def _rmtree_callback_offenders(source, rel, allowed_funcs=()):
+    tree = ast.parse(source)
+    parents = {child: parent for parent in ast.walk(tree)
+               for child in ast.iter_child_nodes(parent)}
+    offenders = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if name != "rmtree":
+            continue
+        owner = None
+        cursor = parents.get(node)
+        while cursor is not None and owner is None:
+            if isinstance(cursor, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                owner = cursor.name
+            cursor = parents.get(cursor)
+        for kw in node.keywords:
+            if kw.arg in ("onexc", "onerror") and owner not in allowed_funcs:
+                offenders.append(f"{rel}:{node.lineno}: rmtree({kw.arg}=)")
+    return offenders
+
+
 class RepoGuardsTest(unittest.TestCase):
     def test_core_modules_do_not_bind_builtin_agents(self):
         offenders = []
@@ -238,12 +269,16 @@ class RepoGuardsTest(unittest.TestCase):
         self.assertEqual(
             _heading_slug_list("# A\n# A\n# A\n"), ["a", "a-1", "a-2"],
         )
+        self.assertEqual(_slugify("A &amp; B"), "a--b")
+        self.assertEqual(_slugify("Cafe\u0301"), "cafe\u0301")
 
     def test_stale_version_guard_flags_old_and_allows_ranges(self):
-        self.assertEqual(_stale_version_refs("current 0.2.2", "0.2.2"), [])
-        self.assertEqual(_stale_version_refs("| `< 0.2.0` | 否 |", "0.2.2"), [])
+        self.assertEqual(_stale_version_refs("current 0.2.3", "0.2.3"), [])
+        self.assertEqual(_stale_version_refs("| `< 0.2.0` | 否 |", "0.2.3"), [])
+        self.assertEqual(_stale_version_refs("~=0.2.0", "0.2.3"), [])
+        self.assertEqual(_stale_version_refs("~= 0.2.0", "0.2.3"), [])
         self.assertEqual(
-            _stale_version_refs("old 0.2.1", "0.2.2"), [(1, "0.2.1")],
+            _stale_version_refs("old 0.2.2", "0.2.3"), [(1, "0.2.2")],
         )
 
     def test_production_code_never_auto_pushes(self):
@@ -277,23 +312,28 @@ class RepoGuardsTest(unittest.TestCase):
             rel = path.relative_to(ROOT).as_posix()
             if rel == "orch/util.py":
                 continue
-            tree = ast.parse(_read(path))
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                func = node.func
-                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name != "rmtree":
-                    continue
-                for kw in node.keywords:
-                    if kw.arg in ("onexc", "onerror"):
-                        offenders.append(f"{rel}:{node.lineno}: rmtree({kw.arg}=)")
+            offenders.extend(_rmtree_callback_offenders(_read(path), rel))
         self.assertEqual(offenders, [])
-        util_tree = ast.parse(_read(ROOT / "orch" / "util.py"))
-        util_funcs = {
-            node.name for node in ast.walk(util_tree) if isinstance(node, ast.FunctionDef)
-        }
+        util_source = _read(ROOT / "orch" / "util.py")
+        self.assertEqual(
+            _rmtree_callback_offenders(util_source, "orch/util.py", {"rmtree_readonly"}), [],
+        )
+        util_funcs = {n.name for n in ast.walk(ast.parse(util_source))
+                      if isinstance(n, ast.FunctionDef)}
         self.assertIn("rmtree_readonly", util_funcs)
+        ok = {"rmtree_readonly"}
+        for sample in (
+            "import shutil\nshutil.rmtree(path, onexc=cb)\n",
+            "from shutil import rmtree\nrmtree(path, onerror=cb)\n",
+            "import shutil\ndef other():\n    shutil.rmtree(path, onerror=cb)\n",
+        ):
+            self.assertTrue(_rmtree_callback_offenders(sample, "sample.py", ok), sample)
+        for sample in (
+            "import shutil\nshutil.rmtree(path, ignore_errors=True)\n",
+            "import shutil\ndef rmtree_readonly(path):\n"
+            "    shutil.rmtree(path, onexc=cb)\n",
+        ):
+            self.assertEqual(_rmtree_callback_offenders(sample, "sample.py", ok), [], sample)
 
     def test_versions_are_consistent(self):
         text = _read(ROOT / "orch" / "__init__.py")
@@ -421,9 +461,12 @@ class RepoGuardsTest(unittest.TestCase):
             self.assertIn(token, readme)
         for token in ("docs/MAIN_AGENT.md", "prompts/mainagent-bootstrap.md"):
             self.assertIn(token, agents)
-        lines = readme.splitlines()
+        lines = _outside_fences(readme)
         marker_index = next(
-            (i for i, line in enumerate(lines) if "MainAgent 推荐使用豆包工作" in line),
+            (
+                i for i, line in enumerate(lines)
+                if line.strip() == "**MainAgent 推荐使用豆包工作。**"
+            ),
             None,
         )
         self.assertIsNotNone(marker_index)

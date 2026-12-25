@@ -2,6 +2,16 @@
 
 本项目的所有重要变更都记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.2.3] - 2026-12-25
+
+### Changed
+
+- 拆分测试：`tests/test_readonly_isolation.py` 中 `rmtree_readonly` 相关测试移入 `tests/test_rmtree_readonly.py`；新增重试回调失败时原异常对象传播的直接单测（覆盖 Python 3.12+ `onexc` 异常对象与 Python 3.11 `onerror` `exc_info` tuple，以及 chmod 成功但重试仍失败的情况）。
+- 仓库守卫 `tests/test_repo_guards.py`：抽取 `rmtree` 回调 AST 扫描 helper 并补负例自测；校验 `orch/util.py` 中带 `onexc`/`onerror` 的 `rmtree` 调用仅允许出现在 `rmtree_readonly` 内；README 推荐语要求是首个二级标题前、忽略代码围栏后 strip 严格匹配 `**MainAgent 推荐使用豆包工作。**` 的独立行；`_stale_version_refs` 支持 `~=` 版本范围前缀；`_slugify` 支持 HTML 实体解码与 Unicode 组合标记保留。
+- `tests/test_observe.py`：把恒真的 `elapsed_sec >= 0` 断言改为 `int` 类型检查。
+- `.github/workflows/release.yml`：`gh release view` 的错误匹配从 `release not found|not found|HTTP 404` 收紧为不区分大小写的 `release not found|HTTP 404`。
+- 版本升至 `0.2.3`，同步代码、配置、文档与测试中的当前版本引用；历史 `0.2.2` 条目保留。
+
 ## [0.2.2] - 2026-12-25
 
 ### Added

@@ -431,33 +431,6 @@ class ReadonlyIsolationTest(unittest.TestCase):
                     if path.exists():
                         os.chmod(path, stat.S_IWRITE)
 
-    def test_rmtree_readonly_uses_onerror_on_python311_branch(self):
-        from orch import util
-
-        with mock.patch.object(util, "_rmtree_supports_onexc", return_value=False), \
-                mock.patch("orch.util.shutil.rmtree") as rmtree:
-            util.rmtree_readonly("fake-tree")
-        args, kwargs = rmtree.call_args
-        self.assertEqual(args, ("fake-tree",))
-        self.assertIn("onerror", kwargs)
-        self.assertNotIn("onexc", kwargs)
-        self.assertTrue(callable(kwargs["onerror"]))
-
-    def test_rmtree_readonly_removes_readonly_tree_on_python311_branch(self):
-        from orch import util
-
-        with temp_dir() as tmp:
-            root = Path(tmp) / "tree"
-            ro = write_file(root / "locked.txt", "x\n")
-            os.chmod(ro, stat.S_IREAD)
-            try:
-                with mock.patch.object(util, "_rmtree_supports_onexc", return_value=False):
-                    util.rmtree_readonly(root)
-                self.assertFalse(root.exists())
-            finally:
-                if root.exists():
-                    os.chmod(ro, stat.S_IWRITE)
-
     def test_tree_manifest_snapshot_guard_and_boundary(self):
         with temp_dir() as tmp:
             tmp_path = Path(tmp)

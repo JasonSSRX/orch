@@ -4,7 +4,7 @@
 
 orch 是一个面向 Windows 的本地多智能体控制层（local multi-agent control layer）：统一登记本地项目，以异步任务方式调度已有编码 agent，在独立 worktree 或目录快照中执行任务，并保留任务产物、diff、续聊、并行 group 集成结果与 Advisor 决策记录。orch 不替代 agent，也不接管 agent 的安装、登录与全局配置；它只通过命令行参数和子进程环境调用你已配置好的 agent。
 
-当前版本为 **v0.2.2**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
+当前版本为 **v0.2.3**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
 
 ## 在 MainAgent 中启用规则
 
@@ -51,13 +51,13 @@ bin\orch.cmd doctor
 
 ### 方式二：发布 ZIP 解压即用
 
-发布包为 `orch-v0.2.2-win64.zip`，压缩包内顶层目录为 `orch-v0.2.2\`。可先用同目录的 `SHA256SUMS` 校验：
+发布包为 `orch-v0.2.3-win64.zip`，压缩包内顶层目录为 `orch-v0.2.3\`。可先用同目录的 `SHA256SUMS` 校验：
 
 ```powershell
-Get-FileHash .\orch-v0.2.2-win64.zip -Algorithm SHA256
+Get-FileHash .\orch-v0.2.3-win64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS
-Expand-Archive .\orch-v0.2.2-win64.zip -DestinationPath C:\tools\orch
-C:\tools\orch\orch-v0.2.2\bin\orch.cmd --version
+Expand-Archive .\orch-v0.2.3-win64.zip -DestinationPath C:\tools\orch
+C:\tools\orch\orch-v0.2.3\bin\orch.cmd --version
 ```
 
 ## 数据目录与示例配置
@@ -194,11 +194,11 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
   - `agent probe --json`：进入探测后返回 `available`、`version`、`error`、`command`、`capabilities` 与可选 `hint`；不可用时退出码 1、`available: false`，payload 仍为 `ok: true` 并带具体 `error`/`hint`。agent 不存在、配置非法或插件加载失败等前置错误才返回 error envelope（`ok: false` + `error`）。
   - `agent smoke --json`：进入执行后返回 `agent_id`、`ok`、`exit_code`、`timed_out`、`final_message`、`session_id`、`duration_ms`、`artifacts_dir`；`ok` 仅在退出码 0、未超时且最终消息非空时为 `true`，否则 `ok: false`、退出码 1（仍返回该 payload，不是 error envelope）。agent 不存在、被禁用、权限不支持或配置/加载错误等前置失败才返回 error envelope。
   - `advisor check --json`：返回 `ok`、`provider`、`checks`、`error`、`model_version`；provider 配置缺失/无效、命令或模型卡检查失败、响应 schema 校验失败时 `ok: false`、退出码 1，仍返回 `checks`/`error` 字段（不是 error envelope）；`config.toml` 非法等早期失败仍返回 error envelope。
-- `--version` 直接输出纯文本 `orch 0.2.2`，不使用 `--json` 响应契约。
+- `--version` 直接输出纯文本 `orch 0.2.3`，不使用 `--json` 响应契约。
 
 | 命令 | 常用参数 / 说明 |
 | --- | --- |
-| `--version` | 纯文本输出 `orch 0.2.2`（不支持 `--json`） |
+| `--version` | 纯文本输出 `orch 0.2.3`（不支持 `--json`） |
 | `doctor` | 配置加载成功后检查 Python、home 可写、SQLite、Git、配置与 agent 配置；核心项失败时 `ok: false` 且退出非零；`config.toml` 非法或早期失败返回 error envelope（无 `checks`） |
 | `agent list` | 列出已发现 agent（`source`: `builtin` / `generic` / `plugin` / `unknown`） |
 | `agent probe <agent_id>` | 探测 agent 可用性；不可用时退出非零、`available: false`、`ok: true` 并返回 `error` 与 `hint`；前置错误为 error envelope |
@@ -271,10 +271,10 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 - 提交前快速门禁：`pwsh -NoProfile -File scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E`
 - 全量门禁：`pwsh -NoProfile -File scripts/check.ps1`（`compileall` + unittest + `e2e/run_e2e.py`，期望输出 `GATE PASSED`）
 - 构建发布包：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist`
-  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.2.2`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
-  - 输出：`dist\orch-v0.2.2-win64.zip`（顶层目录 `orch-v0.2.2\`）与 `dist\SHA256SUMS`（格式 `<lowercase sha256>  orch-v0.2.2-win64.zip`）
+  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.2.3`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
+  - 输出：`dist\orch-v0.2.3-win64.zip`（顶层目录 `orch-v0.2.3\`）与 `dist\SHA256SUMS`（格式 `<lowercase sha256>  orch-v0.2.3-win64.zip`）
   - 仅按显式白名单复制，排除 `.git`、`dist`、`orch-data`、`secrets`、`.ssh`、`state.db`、`runs`、`worktrees`、缓存、`.env*` 与 key/token 文件，并对 staging 的相对路径与文件内容做私有路径/敏感内容扫描。
-- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.2-win64.zip`
+- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.3-win64.zip`
   - 参数：`-Package`（ZIP 路径，也支持已解压目录）、`-KeepTemp`（保留临时目录）
   - ZIP 模式要求文件名严格匹配 `orch-v<ver>-win64.zip`（否则直接失败），并校验 `<ver>` 与包内 `orch/__init__.py` 的 `__version__` 一致；目录模式直接从包内 `orch/__init__.py` 推导版本。随后断言 `orch --version` 输出 `orch <ver>`，再验证默认 home 下的 doctor/state.db、默认仅 mock、包内 E2E、`task prune`、临时 generic fake CLI 与本地插件
   - 验证期间切换到安装根目录运行（确保 `-m orch` 导入被验证包自身）并设置 `PYTHONDONTWRITEBYTECODE=1`；结束时恢复原工作目录与环境变量并清理临时目录，最终检查包目录无 `__pycache__`/`*.pyc`；清理失败会打印 WARNING 并返回非零

@@ -80,13 +80,8 @@ class ReadonlyIsolationTest(unittest.TestCase):
             write_config(home, '[folders]\nreadonly_mode = "hash"\n')
             folder = create_project(home, tmp_path, "phash", "folder")
             write_file(Path(folder["path"]) / "keep.txt", "v1\n")
-            bad_prompt = write_file(
-                tmp_path / "bad.txt", "MOCK_WRITE a.txt hacked\nMOCK_FINAL BAD\n",
-            )
-            resp, _ = submit(
-                home, folder["id"], "hash write", bad_prompt,
-                extra=["--task-type", "review"],
-            )
+            bad_prompt = write_file(tmp_path / "bad.txt", "MOCK_WRITE a.txt hacked\nMOCK_FINAL BAD\n")
+            resp, _ = submit(home, folder["id"], "hash write", bad_prompt, extra=["--task-type", "review"])
             status = wait_task(home, resp["task_id"])
             self.assertEqual(status["status"], "failed")
             self.assertEqual(status["error_code"], "readonly_violation")
@@ -99,18 +94,13 @@ class ReadonlyIsolationTest(unittest.TestCase):
             self.assertTrue(meta["readonly_violation"])
             self.assertEqual(meta["cwd"], folder["path"])
             self.assertEqual((turn_dir / "diff.patch").read_text(encoding="utf-8"), "")
-            iso = json.loads(
-                (home / "runs" / resp["task_id"] / "isolation.json")
-                .read_text(encoding="utf-8"),
-            )
+            iso = json.loads((home / "runs" / resp["task_id"] / "isolation.json").read_text(encoding="utf-8"))
             self.assertEqual(iso["mode"], "hash")
             self.assertEqual(iso["guarantee"], "detected_only")
             self.assertTrue(iso["baseline_hash"])
             next_prompt = write_file(tmp_path / "next.txt", "MOCK_FINAL NEXT\n")
             data, proc = orch_json(
-                home,
-                ["task", "continue", resp["task_id"], "--prompt-file", str(next_prompt)],
-                expect_ok=False,
+                home, ["task", "continue", resp["task_id"], "--prompt-file", str(next_prompt)], expect_ok=False,
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertEqual(data["error"]["code"], "readonly_violation")
@@ -121,16 +111,12 @@ class ReadonlyIsolationTest(unittest.TestCase):
             folder2 = create_project(home, tmp_path, "phash2", "folder")
             write_file(Path(folder2["path"]) / "keep.txt", "clean\n")
             ok_prompt = write_file(tmp_path / "ok.txt", "MOCK_FINAL HASH_OK\n")
-            ok_resp, _ = submit(
-                home, folder2["id"], "hash read", ok_prompt,
-                extra=["--permission", "read-only"],
-            )
+            ok_resp, _ = submit(home, folder2["id"], "hash read", ok_prompt, extra=["--permission", "read-only"])
             ok_status = wait_task(home, ok_resp["task_id"])
             self.assertEqual(ok_status["status"], "done", ok_status)
             self.assertIsNone(ok_status["worktree_path"])
             ok_meta = json.loads(
-                (home / "runs" / ok_resp["task_id"] / "turn_1" / "meta.json")
-                .read_text(encoding="utf-8"),
+                (home / "runs" / ok_resp["task_id"] / "turn_1" / "meta.json").read_text(encoding="utf-8"),
             )
             self.assertEqual(ok_meta["isolation_mode"], "hash")
             self.assertFalse(ok_meta["readonly_violation"])
@@ -138,10 +124,7 @@ class ReadonlyIsolationTest(unittest.TestCase):
             self.assertFalse(cleaned2["cleaned"])
             self.assertEqual(cleaned2["message"], "isolation=hash")
             p2 = write_file(tmp_path / "p2.txt", "MOCK_FINAL HASH_TURN_2\n")
-            cont, _ = orch_json(
-                home,
-                ["task", "continue", ok_resp["task_id"], "--prompt-file", str(p2)],
-            )
+            cont, _ = orch_json(home, ["task", "continue", ok_resp["task_id"], "--prompt-file", str(p2)])
             self.assertEqual(cont["turn_no"], 2)
             final = wait_task(home, ok_resp["task_id"])
             self.assertEqual(final["status"], "done", final)
@@ -164,14 +147,8 @@ class ReadonlyIsolationTest(unittest.TestCase):
             )
             self.assertEqual(add.returncode, 0, add.stderr)
             head_before = run_git(["rev-parse", "HEAD"], cwd=source).stdout.strip()
-            prompt = write_file(
-                tmp_path / "rogue.txt",
-                "MOCK_WRITE tracked.txt modified\nMOCK_FINAL ROGUE_EXIT_ZERO\n",
-            )
-            resp, _ = submit(
-                home, project["id"], "git rogue", prompt,
-                extra=["--permission", "read-only"],
-            )
+            prompt = write_file(tmp_path / "rogue.txt", "MOCK_WRITE tracked.txt modified\nMOCK_FINAL ROGUE_EXIT_ZERO\n")
+            resp, _ = submit(home, project["id"], "git rogue", prompt, extra=["--permission", "read-only"])
             status = wait_task(home, resp["task_id"])
             self.assertEqual(status["status"], "failed", status)
             self.assertEqual(status["error_code"], "readonly_violation")
@@ -183,9 +160,7 @@ class ReadonlyIsolationTest(unittest.TestCase):
             self.assertEqual((source / "tracked.txt").read_text(encoding="utf-8"), "base\n")
             self.assertEqual(run_git(["rev-parse", "HEAD"], cwd=source).stdout.strip(), head_before)
             self.assertEqual(run_git(["status", "--porcelain"], cwd=source).stdout.strip(), "")
-            self.assertEqual(
-                (wt / "tracked.txt").read_text(encoding="utf-8"), "modified",
-            )
+            self.assertEqual((wt / "tracked.txt").read_text(encoding="utf-8"), "modified")
             turn_dir = home / "runs" / resp["task_id"] / "turn_1"
             meta = json.loads((turn_dir / "meta.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["isolation_mode"], "detached")
@@ -210,9 +185,7 @@ class ReadonlyIsolationTest(unittest.TestCase):
             write_file(source / "tracked.txt", "base\n")
             run_git(["add", "-A"], cwd=source)
             commit = run_git(
-                ["-c", "user.name=orch", "-c", "user.email=orch@local",
-                 "commit", "-m", "base"],
-                cwd=source,
+                ["-c", "user.name=orch", "-c", "user.email=orch@local", "commit", "-m", "base"], cwd=source,
             )
             self.assertEqual(commit.returncode, 0, commit.stderr)
             head_before = run_git(["rev-parse", "HEAD"], cwd=source).stdout.strip()
@@ -233,8 +206,7 @@ class ReadonlyIsolationTest(unittest.TestCase):
                 self.assertEqual(status["exit_code"], 0)
                 self.assertIsNone(status["branch"])
                 meta = json.loads(
-                    (home / "runs" / resp["task_id"] / "turn_1" / "meta.json")
-                    .read_text(encoding="utf-8"),
+                    (home / "runs" / resp["task_id"] / "turn_1" / "meta.json").read_text(encoding="utf-8"),
                 )
                 self.assertTrue(meta["readonly_violation"])
                 self.assertEqual(meta["isolation_mode"], "detached")
@@ -252,8 +224,7 @@ class ReadonlyIsolationTest(unittest.TestCase):
             ok_status = wait_task(home, ok["task_id"])
             self.assertEqual(ok_status["status"], "done", ok_status)
             ok_meta = json.loads(
-                (home / "runs" / ok["task_id"] / "turn_1" / "meta.json")
-                .read_text(encoding="utf-8"),
+                (home / "runs" / ok["task_id"] / "turn_1" / "meta.json").read_text(encoding="utf-8"),
             )
             self.assertFalse(ok_meta["readonly_violation"])
 
@@ -459,6 +430,33 @@ class ReadonlyIsolationTest(unittest.TestCase):
                 for path in created:
                     if path.exists():
                         os.chmod(path, stat.S_IWRITE)
+
+    def test_rmtree_readonly_uses_onerror_on_python311_branch(self):
+        from orch import util
+
+        with mock.patch.object(util, "_rmtree_supports_onexc", return_value=False), \
+                mock.patch("orch.util.shutil.rmtree") as rmtree:
+            util.rmtree_readonly("fake-tree")
+        args, kwargs = rmtree.call_args
+        self.assertEqual(args, ("fake-tree",))
+        self.assertIn("onerror", kwargs)
+        self.assertNotIn("onexc", kwargs)
+        self.assertTrue(callable(kwargs["onerror"]))
+
+    def test_rmtree_readonly_removes_readonly_tree_on_python311_branch(self):
+        from orch import util
+
+        with temp_dir() as tmp:
+            root = Path(tmp) / "tree"
+            ro = write_file(root / "locked.txt", "x\n")
+            os.chmod(ro, stat.S_IREAD)
+            try:
+                with mock.patch.object(util, "_rmtree_supports_onexc", return_value=False):
+                    util.rmtree_readonly(root)
+                self.assertFalse(root.exists())
+            finally:
+                if root.exists():
+                    os.chmod(ro, stat.S_IWRITE)
 
     def test_tree_manifest_snapshot_guard_and_boundary(self):
         with temp_dir() as tmp:

@@ -1,6 +1,4 @@
-import os
 import shutil
-import stat
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,15 +12,9 @@ from .process import (
 from .projects import get_project
 from .security import redact
 from .tasks import get_task, latest_turn, list_children, parse_json_list
-from .util import append_text, load_json, new_id, now_iso, read_text, run_git, truncate
-
-
-def _retry_remove_readonly(func, path, exc):
-    try:
-        os.chmod(path, stat.S_IWRITE)
-        func(path)
-    except OSError:
-        raise exc
+from .util import (
+    append_text, load_json, new_id, now_iso, read_text, rmtree_readonly, run_git, truncate,
+)
 
 
 @contextmanager
@@ -362,7 +354,7 @@ def _remove_worktree(project_path, worktree_path):
             pass
         if wt.exists():
             try:
-                shutil.rmtree(wt, onexc=_retry_remove_readonly)
+                rmtree_readonly(wt)
             except OSError:
                 pass
         try:

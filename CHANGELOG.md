@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- Python 3.11 兼容：新增共享 `rmtree_readonly` 清理封装（Python 3.12+ 使用 `onexc`，Python 3.11 使用 `onerror`），修复 Python 3.11 上 worktree/folder 快照清理抛出 `TypeError` 的问题。
 - CI 心跳测试竞态：等任务进入 running 且 `agent_pid` 非空（与启动时 `updated_at` 同一次写入）后再捕获初始心跳，保留心跳刷新与 `elapsed_sec >= 5` 断言。
 - 测试临时目录清理在 Windows/CI 上因文件句柄短暂占用抛出 `PermissionError` 的抖动：重试后 ignore_errors 兜底。
 - Claude 测试清理 `ORCH_GENERIC_CMD` 宿主环境变量，避免宿主环境影响。

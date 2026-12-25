@@ -1,18 +1,8 @@
-import os
 import shutil
-import stat
 from pathlib import Path
 
 from .security import redact
-from .util import GIT_IDENTITY, run_git, write_text
-
-
-def _retry_remove_readonly(func, path, exc):
-    try:
-        os.chmod(path, stat.S_IWRITE)
-        func(path)
-    except OSError:
-        raise exc
+from .util import GIT_IDENTITY, rmtree_readonly, run_git, write_text
 
 
 def _git_flag(cfg, key):
@@ -110,7 +100,7 @@ def remove_worktree_and_branch(project_path, worktree_path, branch):
             pass
         if wt.exists():
             try:
-                shutil.rmtree(wt, onexc=_retry_remove_readonly)
+                rmtree_readonly(wt)
             except OSError:
                 pass
         try:

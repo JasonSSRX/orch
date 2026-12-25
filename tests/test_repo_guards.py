@@ -271,6 +271,30 @@ class RepoGuardsTest(unittest.TestCase):
                             offenders.append(f"{rel}:{node.lineno}: run_git push")
         self.assertEqual(offenders, [])
 
+    def test_rmtree_callback_kwargs_only_in_util(self):
+        offenders = []
+        for path in _production_py_files():
+            rel = path.relative_to(ROOT).as_posix()
+            if rel == "orch/util.py":
+                continue
+            tree = ast.parse(_read(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                func = node.func
+                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if name != "rmtree":
+                    continue
+                for kw in node.keywords:
+                    if kw.arg in ("onexc", "onerror"):
+                        offenders.append(f"{rel}:{node.lineno}: rmtree({kw.arg}=)")
+        self.assertEqual(offenders, [])
+        util_tree = ast.parse(_read(ROOT / "orch" / "util.py"))
+        util_funcs = {
+            node.name for node in ast.walk(util_tree) if isinstance(node, ast.FunctionDef)
+        }
+        self.assertIn("rmtree_readonly", util_funcs)
+
     def test_versions_are_consistent(self):
         text = _read(ROOT / "orch" / "__init__.py")
         match = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', text, re.M)

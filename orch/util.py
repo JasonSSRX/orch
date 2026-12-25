@@ -2,6 +2,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -260,6 +261,26 @@ def cleanup_run_dir(run_dir):
         path.parent.rmdir()
     except OSError:
         pass
+
+
+def _rmtree_supports_onexc():
+    return sys.version_info >= (3, 12)
+
+
+def rmtree_readonly(path):
+    def _retry(func, target, exc):
+        if isinstance(exc, tuple):
+            exc = exc[1]
+        try:
+            os.chmod(target, stat.S_IWRITE)
+            func(target)
+        except OSError:
+            raise exc
+
+    if _rmtree_supports_onexc():
+        shutil.rmtree(path, onexc=_retry)
+    else:
+        shutil.rmtree(path, onerror=_retry)
 
 
 def json_dumps(obj):

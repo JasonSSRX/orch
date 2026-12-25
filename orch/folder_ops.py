@@ -2,23 +2,15 @@ import hashlib
 import json
 import os
 import shutil
-import stat
 import uuid
 from pathlib import Path
 
 from .errors import OrchError
+from .util import rmtree_readonly
 
 
 def _snapshot_failed(message):
     return OrchError("snapshot_failed", message)
-
-
-def _retry_remove_readonly(func, path, exc):
-    try:
-        os.chmod(path, stat.S_IWRITE)
-        func(path)
-    except OSError:
-        raise exc
 
 
 def _file_digest(path):
@@ -99,7 +91,7 @@ def create_snapshot(source, target):
         os.replace(tmp, dst)
     except Exception as exc:
         try:
-            shutil.rmtree(tmp, onexc=_retry_remove_readonly)
+            rmtree_readonly(tmp)
         except OSError:
             pass
         if isinstance(exc, OrchError):
@@ -125,7 +117,7 @@ def remove_snapshot(path, home=None):
     except ValueError:
         return False
     try:
-        shutil.rmtree(target, onexc=_retry_remove_readonly)
+        rmtree_readonly(target)
     except OSError:
         pass
     try:

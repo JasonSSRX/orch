@@ -79,7 +79,7 @@ class SingleTaskTest(unittest.TestCase):
             self.assertTrue(result["advisor_decision_id"].startswith("dec_"))
             self.assertTrue(Path(result["result_path"]).is_file())
             self.assertTrue(Path(result["diff_path"]).is_file())
-            self.assertEqual(result["artifacts_dir"], str(turn_dir))
+            self.assertEqual(Path(result["artifacts_dir"]).resolve(), turn_dir.resolve())
 
             # preview truncation vs --full
             write_config(home, "[cli]\npreview_chars = 30\n")

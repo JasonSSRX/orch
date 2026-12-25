@@ -1,0 +1,51 @@
+# orch 示例：配置型通用适配器（kind = "generic"），无需写 Python。
+#
+# 适用于任何"非交互式 CLI"：orch 把 prompt 只通过 stdin 传入，绝不放进 argv。
+# 使用方法：把本文件复制到 ORCH_HOME/agents/<agent_id>.toml 并按你的 CLI 修改。
+# id 需要与文件名一致（例如复制为 mycli.toml 时把下面的 id 改成 "mycli"）。
+
+id = "mycli"
+kind = "generic"
+command = "mycli"          # 字符串或列表；列表形如 ["mycli", "--fixed-flag"]
+enabled = true
+capabilities = ["exec_json", "resume", "read_only", "workspace_write", "full_access"]
+
+# 仅支持 "stdin"（默认值）。其他值（如 "arg" / "file"）会被拒绝，避免 prompt 进入 argv。
+prompt_mode = "stdin"
+
+# 首轮执行参数。可用占位符仅 {cwd} 和 {permission}。
+# 当某一项恰好是 "{permission}" 时，会展开为 permission_map 的完整值（字符串或列表）。
+args_new = ["run", "--json", "--cwd", "{cwd}", "{permission}"]
+
+# 续聊参数（声明 resume 能力时必填，且至少一项包含 {session_id}）。
+# 可用占位符：{cwd}、{permission}、{session_id}。
+args_resume = ["resume", "--json", "--cwd", "{cwd}", "--session", "{session_id}", "{permission}"]
+
+# 可用性探测参数：缺省 ["--version"]；显式 [] 表示不执行探测，只检查可执行文件存在。
+probe_args = ["--version"]
+
+# 输出模式："jsonl"（默认，逐行 JSON）| "json"（整段 JSON）| "text"（纯文本）。
+output_mode = "jsonl"
+
+# 从 JSON 输出按点号路径提取 session id（第一个有值的对象）与最终回答（最后一个可解析对象）。
+# 续聊能力要求 session_id_json 或 session_id_regex 至少有一个非空。
+session_id_json = "session.id"
+final_message_json = "result.text"
+
+# 也可以改用正则提取 session id（例如 CLI 只输出文本时）：
+# session_id_regex = "session_id=([A-Za-z0-9._:-]+)"
+#
+# 纯文本 CLI 的写法（text 模式）：
+#   output_mode = "text"
+#   capabilities = ["exec_json", "read_only", "workspace_write"]   # 不声明 resume
+#   session_id_regex = "session_id: ([A-Za-z0-9._:-]+)"            # 可选；整段文本 search
+# text 模式下 final_message 是全部输出（多行整段保留），prompt 仍然只走 stdin。
+
+# 权限映射：key 只能是 read-only / workspace-write / full-access，
+# 且必须与 capabilities 中的 read_only / workspace_write / full_access 一一对应。
+# 值是非空字符串（可嵌入参数）或非空字符串列表（整项展开为多个 argv）。
+# 注意：TOML 表必须放在文件末尾，之后的键都会属于 permission_map。
+[permission_map]
+read-only = ["--sandbox", "read-only"]
+workspace-write = ["--sandbox", "workspace-write"]
+full-access = ["--sandbox", "danger-full-access"]

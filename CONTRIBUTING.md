@@ -1,0 +1,80 @@
+# 贡献指南
+
+感谢你愿意改进 orch。提交改动前，请先阅读 `README.md`、`VISION.md` 与 `AGENTS.md`，并确保改动符合产品的长期边界。
+
+## 环境准备
+
+- Windows 10/11
+- Python 3.11+
+- Git（在 `PATH` 中可用）
+- PowerShell 7（`pwsh`，用于运行开发、门禁与发布验证脚本）
+
+orch 仅使用 Python 标准库，不需要 `pip install` 即可运行：
+
+```powershell
+bin\orch.cmd --version
+bin\orch.cmd doctor
+```
+
+## 本地门禁
+
+提交前运行快速检查：
+
+```powershell
+pwsh -NoProfile -File scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E
+```
+
+合并前必须通过全量检查（lint + unittest + E2E，期望 `GATE PASSED`）：
+
+```powershell
+pwsh -NoProfile -File scripts/check.ps1
+```
+
+如果改动涉及发布脚本、打包文件、入口或安装行为，还需运行：
+
+```powershell
+pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist
+pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.1.0-win64.zip
+```
+
+- 不要修改 `scripts/check.ps1` 来放宽门禁。
+- 不要删除、跳过或弱化失败测试；不要为了让测试通过而修改断言。
+- `*.py` 单文件不超过 500 行。
+- 不提交 `orch-data/`、`state.db`、`runs/`、`worktrees/`、`dist/`、缓存、日志或 `.env*`。
+
+## 提交与 PR 约定
+
+- 保持改动小而聚焦；一个提交只解决一个明确问题，不顺手做无关重构。
+- 提交信息使用清晰的前缀与祈使句，例如 `docs: ...`、`fix: ...`、`test: ...`。
+- PR 描述请写清：问题/目标、实现要点、明确不做的内容、测试与验证证据、文档同步项。
+- 行为变化必须附带测试或 E2E 证据；发布相关变化附带构建/安装验证结果。
+- CI 在 `windows-latest` 上覆盖 Python 3.11 / 3.12 / 3.13；本地请至少在当前 Python 版本跑通全量 `scripts/check.ps1`。
+
+## 文档同步
+
+以下变化必须在同一 PR 同步更新对应文档：
+
+- 功能、CLI 命令/参数、配置项、错误码、权限/隔离/清理/保留边界：`README.md`
+- 适配器字段、generic/插件契约或适配器错误码：`docs/ADAPTERS.md`
+- 产品目标、非目标或长期禁区：`VISION.md`
+- 开发流程、门禁或协作规则：`AGENTS.md`、`CONTRIBUTING.md`
+- 安全支持范围或漏洞报告方式：`SECURITY.md`
+- 用户可见版本变更：`CHANGELOG.md`
+
+未同步文档的改动不能合并。
+
+## 测试与新增适配器
+
+- 单元测试位于 `tests/`，使用 `unittest`；真实入口端到端测试为 `e2e/run_e2e.py`。
+- 测试必须使用临时 `ORCH_HOME`、临时 `LOCALAPPDATA` 与临时 git 仓库，不触碰真实项目、真实用户目录或真实外部 agent。
+- 测试只可使用假密钥值验证脱敏；不要读取或回显真实 API Key。
+- 新增内置或 `generic` 适配器时，补齐字段校验、输出解析、权限映射与错误处理测试。
+- 新增本地插件适配器时，遵循 `ADAPTER_API_VERSION = 1` 与 `ADAPTER_CLASS` 契约，并确保只从 `ORCH_HOME/adapters/` 按需加载。
+- 完整适配器字段、占位符规则、输出模式、插件示例与错误码见 [`docs/ADAPTERS.md`](docs/ADAPTERS.md)。
+
+## 安全与隐私
+
+- 不要在代码、测试、文档、日志或 Issue 中提交密钥、token、账户信息、私有邮箱或本机私有路径。
+- 不要为了让适配器工作而修改真实 agent 的全局配置；适配器只应通过命令行参数与子进程环境工作。
+- 本地插件属于可信代码，评审时重点检查其来源、导入行为、环境变量读取与子进程调用。
+- 发现安全问题时，请按 [`SECURITY.md`](SECURITY.md) 的方式私下联系维护者，不要在公开 Issue 中披露漏洞细节或密钥。

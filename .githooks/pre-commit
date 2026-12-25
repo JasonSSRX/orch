@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+EXTRA=""
+if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+  EXTRA="-Bootstrapping"
+fi
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E $EXTRA
+else
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E $EXTRA
+fi

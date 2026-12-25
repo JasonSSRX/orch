@@ -1,0 +1,59 @@
+# AGENTS — orch 开发协作规则
+
+本文件面向贡献者、维护者以及在仓库中工作的编码 agent。开始修改前先阅读 `VISION.md`、`README.md` 与 `project_guard.json`；产品边界与协作规则冲突时，先停下并澄清，不要自行放宽。
+
+## 开工门禁
+
+1. 工作区是干净的 git 仓库，且已有可回退的 baseline commit；`.gitignore` 已排除数据、运行产物、缓存与密钥。
+2. `VISION.md`、`AGENTS.md`、`README.md` 内容完整，无未填占位符；`CONTRIBUTING.md`、`SECURITY.md`、`CHANGELOG.md` 与当前行为保持一致。
+3. `project_guard.json` 已配置：
+   - `max_lines_per_file`：由维护者明确决定，不自行填默认值；
+   - `forbidden_paths`：明确禁止改动的路径/目录；
+   - `lint_command`、`test_command`、`e2e_command`：真实可执行命令，禁止填假命令。
+4. 修改前确认任务范围与验收证据，只改当前任务允许的文件；如确需备份，放在仓库外或临时目录，不把备份提交进仓库。
+
+## 本地门禁
+
+- 提交前快速检查：`pwsh -NoProfile -File scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E`
+- 验收前全量检查：`pwsh -NoProfile -File scripts/check.ps1`
+- 不允许跳过失败的 lint、forbidden-path、文件行数或测试检查。
+- `*.py` 单文件不超过 500 行；不修改 `scripts/check.ps1` 放宽门禁，不删除或跳过失败测试。
+- 发布相关改动额外运行：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist` 与 `pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.1.0-win64.zip`。
+
+## 禁止事项
+
+- 禁止把密钥、token、账户信息、私有邮箱或本机私有路径写入代码、测试、文档或提交。
+- 禁止在没有维护者批准时修改禁止路径、冻结文件、生产数据、计划任务或启动项。
+- 禁止把一次性验证脚本、临时快照、临时日志、运行数据（`orch-data`、`state.db`、`runs`、`worktrees` 等）留在仓库根目录或提交。
+- 禁止实现者为让测试通过而修改测试断言；测试只能验证真实行为，不得通过放宽断言掩盖缺陷。
+- 禁止读写或回显真实 API Key；测试只用假密钥值验证脱敏。
+- 禁止直接调用或修改真实 agent 的全局配置；适配器只通过命令行参数与子进程环境工作，不存密钥、不自动合并主分支、不自动 push。
+- 禁止在文档中编造未实现的功能或把计划写成现状。
+
+## 文档同步（强制）
+
+任何功能、CLI 命令/参数、配置项、错误码、权限/隔离/清理/保留边界或禁止行为变化，必须在同一任务同步更新文档，否则不算完成、不得合并：
+
+- 用户可见行为变化：更新 `README.md`；
+- 产品边界变化：更新 `VISION.md`；
+- 适配器字段、插件契约或错误码变化：更新 `docs/ADAPTERS.md`；
+- 开发流程、门禁或协作规则变化：更新本文件 `AGENTS.md` 与 `CONTRIBUTING.md`；
+- 安全支持范围或报告方式变化：更新 `SECURITY.md`；
+- 用户可见版本变更：更新 `CHANGELOG.md`。
+
+未同步文档的改动视为未完成，不能合并或验收。
+
+## 每个任务的固定流程
+
+1. 写清任务合同：目标、允许改的文件、明确不做什么、验收证据。
+2. 小步修改、本地提交；发现额外重构需求，记入待办，不顺手改。
+3. 验收：确定性检查 + 真实入口 E2E + 独立审查（干净上下文或另一位维护者）。
+4. 收尾：只保留可复用测试/脚本；一次性产物归档或清理；文档只记长期边界。
+
+## 外部依赖失败
+
+外部平台、网络或数据源失败时，使用有限重试和超时；连续失败就停下并报告，不要反复猜代码错，也不要为了绕过失败而放宽测试或门禁。
+
+## 规则维护
+
+同一种问题至少重复出现两次，才提议把规则合并进 `VISION.md` 或本文件；优先删旧规则、压缩重写，不追加流水账。

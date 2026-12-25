@@ -1,0 +1,268 @@
+# orch
+
+orch 是一个面向 Windows 的本地多智能体控制层（local multi-agent control layer）：统一登记本地项目，以异步任务方式调度已有编码 agent，在独立 worktree 或目录快照中执行任务，并保留任务产物、diff、续聊、并行 group 集成结果与 Advisor 决策记录。orch 不替代 agent，也不接管 agent 的安装、登录与全局配置；它只通过命令行参数和子进程环境调用你已配置好的 agent。
+
+当前首发版本为 **v0.1.0**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
+
+## 核心能力
+
+- **项目登记**：支持 `git` 项目（仓库根目录，任务在独立 worktree/分支执行）与 `folder` 项目（只读快照）。
+- **异步任务**：`task submit` 创建并排队任务，由独立 worker 进程执行；任务状态包括 `queued`、`running`、`done`、`failed`、`cancelled`、`timeout`。
+- **独立 worktree / 快照**：git 任务使用独立 worktree；只读 git 任务使用 detached worktree 并做 fail-closed 隔离校验；folder 只读任务默认复制快照。
+- **续聊**：`task continue` 在同一任务和会话上追加 turn，保留完整 diff 与产物。
+- **并行 group / integrate**：`task group` 组织并行子任务，`task integrate` 在独立 integration worktree/分支上顺序合并并执行项目 `verify_cmd`。
+- **Advisor**：记录规则或外部 provider 的决策；`shadow` 只记录，`active` 仅让白名单字段 `timeout_hint_sec` 生效。
+- **适配器**：内置 `mock`、`codex`、`trae`、`opencode`、`dsh`，支持 `generic` 配置型适配器与 `ORCH_HOME/adapters/<kind>.py` 本地插件。
+- **清理与 retention**：`task cleanup <task_id>` 立即清理指定任务的 worktree/snapshot 或 group integration worktree（没有 `--apply`）；`task prune` 默认 dry-run，`--apply` 才逐个清理候选。
+
+## 系统要求与首发限制
+
+- **操作系统**：Windows 10/11。v0.1 首发仅支持 Windows，不提供跨平台进程层。
+- **Python**：Python 3.11+，仅使用标准库，无需 `pip install` 运行依赖。
+- **Git**：需在 `PATH` 中可用（`git`）。
+- **PowerShell**：运行 `scripts/check.ps1`、`scripts/build_release.ps1`、`scripts/verify_install.ps1` 推荐 PowerShell 7（`pwsh`）。
+- **首发不支持**：GUI、常驻 daemon、自动合并主分支、自动 push、自动冲突解决、自动修复、跨平台进程层。
+- **分发方式**：`git clone` 或解压发布 ZIP；不发布到 PyPI，`pyproject.toml` 仅提供本地元数据。
+
+## 安装
+
+`bin\orch.cmd` 是真实命令行入口。它按 `ORCH_PYTHON` → `py -3` → `python` 顺序查找可用的 Python 3.11+ 解释器，不安装全局 `PATH`，不写计划任务或启动项，也不修改已有 agent 的全局配置。
+
+### 方式一：git clone
+
+```powershell
+git clone <repository-url> orch
+cd orch
+bin\orch.cmd --version
+bin\orch.cmd doctor
+```
+
+### 方式二：发布 ZIP 解压即用
+
+发布包为 `orch-v0.1.0-win64.zip`，压缩包内顶层目录为 `orch-v0.1.0\`。可先用同目录的 `SHA256SUMS` 校验：
+
+```powershell
+Get-FileHash .\orch-v0.1.0-win64.zip -Algorithm SHA256
+Get-Content .\SHA256SUMS
+Expand-Archive .\orch-v0.1.0-win64.zip -DestinationPath C:\tools\orch
+C:\tools\orch\orch-v0.1.0\bin\orch.cmd --version
+```
+
+## 数据目录与示例配置
+
+数据目录按以下优先级确定：
+
+1. 环境变量 `ORCH_HOME`
+2. `%LOCALAPPDATA%\orch-data`（存在 `LOCALAPPDATA` 时）
+3. `~/.orch-data`
+
+首次运行会在数据目录下创建 `agents\`、`advisors\`、`models\`、`datasets\`、`runs\`、`worktrees\` 等目录，并只自动生成以下文件：
+
+- `config.toml`
+- `state.db`
+- `agents\mock.toml`
+
+只自动生成 `mock`；已有 `agents\*.toml` 不会被覆盖或迁移。`examples\agents\` 目前只有 `codex.toml` 与 `generic.toml` 两个示例；`trae` / `opencode` / `dsh` 没有示例文件，需按内置适配器字段手工创建 `ORCH_HOME\agents\<id>.toml`。
+
+复制示例配置（PowerShell）：
+
+```powershell
+$orchHome = if ($env:ORCH_HOME) {
+  $env:ORCH_HOME
+} elseif ($env:LOCALAPPDATA) {
+  Join-Path $env:LOCALAPPDATA 'orch-data'
+} else {
+  Join-Path $HOME '.orch-data'
+}
+New-Item -ItemType Directory -Force "$orchHome\agents" | Out-Null
+Copy-Item examples\agents\codex.toml "$orchHome\agents\codex.toml"
+```
+
+上述 `$orchHome` 三级回退与 `orch` 的 `ORCH_HOME` 解析逻辑一致；请勿使用与 PowerShell 只读自动变量冲突的变量名。
+
+## 5 分钟 Quickstart
+
+以下流程使用内建 `mock`，不需要外部 CLI、网络或 API Key。`task submit` 与 `task continue` 都是异步的：必须轮询到终态 `done` / `failed` / `cancelled` / `timeout`，确认 `done` 后再读取结果或续聊。下面整段可在仓库根目录的 PowerShell 7 中直接复制执行；示例路径为 `C:\work`，可按需修改 `$work`。
+
+```powershell
+bin\orch.cmd doctor
+if ($LASTEXITCODE -ne 0) { throw "doctor failed" }
+bin\orch.cmd agent list
+if ($LASTEXITCODE -ne 0) { throw "agent list failed" }
+
+function Wait-OrchTask {
+  param([string]$TaskId, [int]$TimeoutSec = 120)
+  $deadline = (Get-Date).AddSeconds($TimeoutSec)
+  while ((Get-Date) -lt $deadline) {
+    $task = bin\orch.cmd task status $TaskId --json | ConvertFrom-Json
+    if ($task.status -in @('done', 'failed', 'cancelled', 'timeout')) {
+      return $task
+    }
+    Start-Sleep -Milliseconds 300
+  }
+  throw "task $TaskId did not reach a terminal status within $TimeoutSec seconds"
+}
+
+$work = 'C:\work'
+New-Item -ItemType Directory -Force $work | Out-Null
+
+$project = bin\orch.cmd project create --parent $work --name demo --kind git --verify-cmd "type demo.txt" --json | ConvertFrom-Json
+$projectId = $project.id
+
+@'
+MOCK_WRITE demo.txt hello from orch
+MOCK_FINAL QUICKSTART_OK
+'@ | Set-Content -Path (Join-Path $work 'quickstart_prompt.md') -Encoding utf8
+
+$submit = bin\orch.cmd task submit --project $projectId --title "quickstart" --agent mock --prompt-file (Join-Path $work 'quickstart_prompt.md') --json | ConvertFrom-Json
+$taskId = $submit.task_id
+$status = Wait-OrchTask -TaskId $taskId
+if ($status.status -ne 'done') { throw "task failed: status=$($status.status) error=$($status.error_code)" }
+bin\orch.cmd task result $taskId --full --json
+
+@'
+MOCK_WRITE demo2.txt second turn
+MOCK_FINAL QUICKSTART_CONTINUE_OK
+'@ | Set-Content -Path (Join-Path $work 'quickstart_next.md') -Encoding utf8
+
+$continue = bin\orch.cmd task continue $taskId --prompt-file (Join-Path $work 'quickstart_next.md') --json | ConvertFrom-Json
+$status = Wait-OrchTask -TaskId $taskId
+if ($status.status -ne 'done') { throw "continue failed: status=$($status.status) error=$($status.error_code)" }
+bin\orch.cmd task result $taskId --full --json
+
+bin\orch.cmd task cleanup $taskId --json
+bin\orch.cmd task prune --json
+```
+
+`task cleanup` 立即清理指定任务；`task prune` 默认是 dry-run，加 `--apply` 才会逐个清理候选。清理不会删除 git 分支、`runs\`、`state.db` 行、`agents\`、`advisors\`。
+
+## 接入外部 Agent
+
+orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安装并登录/配置目标 agent；orch 只读取 `ORCH_HOME/agents/<id>.toml`，通过子进程 argv 和受限环境调用它。
+
+### 内置适配器与 codex 示例
+
+内置 `kind`：`codex`、`trae`、`opencode`、`dsh`、`mock`。首次运行只生成 `mock`；`examples\agents\` 目前只有 `codex.toml` 与 `generic.toml` 两个示例：
+
+- **codex**：复制 `examples\agents\codex.toml` 到 `$orchHome\agents\codex.toml`。示例支持 `read_only` / `workspace_write` / `full_access` 与 `resume`；`env_allowlist` 只列变量名，不写值。若 `codex` 不在 `PATH`，设置 `ORCH_CODEX_CMD` 为完整可执行路径，或修改配置中的 `command`。
+- **trae**：无示例文件，需手工创建 `$orchHome\agents\trae.toml`（至少包含 `id`、`kind = "trae"`、`command = "traecli"`、`enabled`、`capabilities`；`capabilities` 含 `exec_json`、`read_only`、`workspace_write`，workspace-write 续聊需 `resume`）。支持只读与 workspace-write 及 workspace-write 续聊；只读续聊返回 `unsupported_resume`；可设置 `ephemeral = true` 让 CLI 追加 `--ephemeral`（未设置时不追加）。
+- **opencode**：无示例文件，需手工创建 `$orchHome\agents\opencode.toml`（至少包含 `id`、`kind = "opencode"`、`command = "opencode"`、`enabled`、`capabilities`；`capabilities` 含 `exec_json`、`read_only`、`workspace_write`、`resume`；可选 `model`）。支持只读、workspace-write 与续聊，默认不声明 full-access。
+- **dsh**：无示例文件，需手工创建 `$orchHome\agents\dsh.toml`（至少包含 `id`、`kind = "dsh"`、`command = "dsh"`、`enabled`、`capabilities`；`capabilities` 含 `exec_json`、`read_only`、`workspace_write`、`resume`；可选 `permission_map`，默认 `read-only` / `workspace-write`）。支持只读、workspace-write 与续聊。
+- **mock**：内建离线适配器，无需外部程序。
+
+命令发现顺序（读取配置后解析，不改写配置文件）：`ORCH_<ID>_CMD` / `ORCH_<KIND>_CMD` 环境变量覆盖 → `shutil.which()` 解析裸命令名；解析不到时保留原名，由 `agent probe` / `doctor` 给出提示，`task submit` 对内置与 generic 适配器做可执行文件预检并返回 `command_not_found`。
+
+### generic 配置型适配器
+
+复制 `examples\agents\generic.toml` 到 `$orchHome\agents\<id>.toml`，把 `id` 改为与文件名一致即可接入任意非交互式 CLI，无需写 Python。要点：
+
+- prompt **只通过 stdin** 传入，不会进入 argv；`prompt_mode` 只允许 `"stdin"`。
+- `capabilities` 必须包含 `exec_json`，可组合 `resume`、`read_only`、`workspace_write`、`full_access`。
+- `args_new` / `args_resume` 支持 `{cwd}`、`{permission}`、`{session_id}` 占位符；`permission_map` 必须与权限能力一一对应。
+- `output_mode` 支持 `jsonl`、`json`、`text`；可用 `session_id_json` / `session_id_regex` / `final_message_json` 提取结果。
+- 完整字段、占位符、session 规则与错误码见 [`docs/ADAPTERS.md`](docs/ADAPTERS.md)。
+
+### 本地插件适配器
+
+在 `ORCH_HOME/adapters/<kind>.py` 放置 Python 插件，并导出：
+
+- `ADAPTER_API_VERSION = 1`
+- `ADAPTER_CLASS`：`orch.adapters.base.AgentAdapter` 的子类（类属性 `kind` 必须与请求的 `kind` 一致）
+
+插件只在需要该 `kind` 时按需加载，只从 `ORCH_HOME/adapters/` 读取，不会从当前工作目录加载。**插件是可执行的可信代码**，请只放入可信来源的文件。内置适配器与 generic 永远优先，不会被同名插件覆盖。
+
+## CLI 速查
+
+入口：`bin\orch.cmd <command> [options]`。
+
+除 `--version` 外，命令都接受 `--json`（可放在任意位置），但响应并非只有一种统一格式：
+
+- **命令/协议错误**（资源不存在、参数或配置非法、执行失败等）：返回非零退出码与 `{"ok": false, "error": {"code", "message"}}`。参数解析错误在 `--json` 下同样输出合法 JSON（`invalid_argument`，退出码 2），不向 stderr 打印 usage。
+- **检查/探测类命令**：业务结果用各自字段表达，即使结果为否也可能返回 `ok: false` 或 `ok: true`，不一定带 `error` envelope：
+  - `doctor --json`：仅在 `ensure_home`、`config.toml` 加载与 `db.connect` 等前置步骤成功后进入 `doctor()`，返回 `{"ok": true|false, "checks": {...}, "agents": [...], "advisor": {...}, "home": ...}`；核心检查结果失败时 `ok: false`、退出码 1，仍返回 `checks` 而不是 error envelope。若 `config.toml` 非法/校验失败，或 `ensure_home`/`db.connect` 等早期步骤失败，则在进入 `doctor()` 前按命令错误返回 `{"ok": false, "error": {"code", "message"}}`（没有 `checks`）。
+  - `agent probe --json`：进入探测后返回 `available`、`version`、`error`、`command`、`capabilities` 与可选 `hint`；不可用时退出码 1、`available: false`，payload 仍为 `ok: true` 并带具体 `error`/`hint`。agent 不存在、配置非法或插件加载失败等前置错误才返回 error envelope（`ok: false` + `error`）。
+  - `agent smoke --json`：进入执行后返回 `agent_id`、`ok`、`exit_code`、`timed_out`、`final_message`、`session_id`、`duration_ms`、`artifacts_dir`；`ok` 仅在退出码 0、未超时且最终消息非空时为 `true`，否则 `ok: false`、退出码 1（仍返回该 payload，不是 error envelope）。agent 不存在、被禁用、权限不支持或配置/加载错误等前置失败才返回 error envelope。
+  - `advisor check --json`：返回 `ok`、`provider`、`checks`、`error`、`model_version`；provider 配置缺失/无效、命令或模型卡检查失败、响应 schema 校验失败时 `ok: false`、退出码 1，仍返回 `checks`/`error` 字段（不是 error envelope）；`config.toml` 非法等早期失败仍返回 error envelope。
+- `--version` 直接输出纯文本 `orch 0.1.0`，不使用 `--json` 响应契约。
+
+| 命令 | 常用参数 / 说明 |
+| --- | --- |
+| `--version` | 纯文本输出 `orch 0.1.0`（不支持 `--json`） |
+| `doctor` | 配置加载成功后检查 Python、home 可写、SQLite、Git、配置与 agent 配置；核心项失败时 `ok: false` 且退出非零；`config.toml` 非法或早期失败返回 error envelope（无 `checks`） |
+| `agent list` | 列出已发现 agent（`source`: `builtin` / `generic` / `plugin` / `unknown`） |
+| `agent probe <agent_id>` | 探测 agent 可用性；不可用时退出非零、`available: false`、`ok: true` 并返回 `error` 与 `hint`；前置错误为 error envelope |
+| `agent smoke <agent_id>` | 用 read-only 最小 prompt 冒烟，不创建项目/任务记录；返回 `ok`/`exit_code` 等字段；前置加载/权限错误为 error envelope |
+| `project add --path <dir> --kind git\|folder [--name] [--base-ref] [--setup-cmd] [--verify-cmd] [--default-agent]` | 登记已有项目；git 路径必须是仓库顶层目录 |
+| `project create --parent <abs-dir> --name <name> --kind git\|folder [--setup-cmd] [--verify-cmd] [--default-agent]` | 在存在的绝对父目录下创建项目并登记 |
+| `project list` | 列出项目 |
+| `task group --project <proj_id> --title <title> [--base-ref <ref>]` | 创建并行 group |
+| `task submit --project <proj_id> --title <title> --agent <agent_id> --prompt-file <file> [--task-type edit\|review\|research\|test] [--permission read-only\|workspace-write\|full-access] [--scope a,b] [--parent-task <group_id>] [--base-ref <ref>] [--timeout 30m] [--priority normal\|high\|low]` | 提交异步任务；`task-type` 默认 `edit`，`review`/`research` 默认只读，其余默认 `workspace-write` |
+| `task status <task_id>` | 查看状态、branch/worktree、children、latest_turn |
+| `task list [--project <proj_id>] [--status <status>]` | 列出任务 |
+| `task result <task_id> [--full]` | 查看最终消息、changed_files、diff_stat、产物路径；默认按 `cli.preview_chars` 截断 |
+| `task continue <task_id> --prompt-file <file> [--timeout <duration>]` | 在同一任务/会话上续聊；需要 agent 支持 `resume` 且有合法 session id |
+| `task cancel <task_id>` | 取消 queued/running 任务 |
+| `task integrate <group_id> [--continue\|--reset]` | 集成 group；`--continue` 仅用于 `needs_integration`，`--reset` 重建现场 |
+| `task cleanup <task_id>` | 立即清理任务 worktree/snapshot 或 group integration worktree，不删除分支（没有 `--apply`） |
+| `task prune [--project <proj_id>] [--older-than 14d] [--keep-latest 10] [--apply]` | 默认 dry-run；`--apply` 才逐个清理候选 |
+| `advisor status` | 查看 Advisor 配置、有效 provider 与决策计数 |
+| `advisor list [--task <task_id>]` | 列出决策记录 |
+| `advisor check --provider <provider_id>` | 检查 provider 配置/响应，返回 `ok`/`checks`/`error` 等字段；`config.toml` 早期失败为 error envelope |
+| `advisor export --out <file> [--since YYYY-MM-DD]` | 导出决策 JSONL（不含 prompt 正文与密钥） |
+
+## 安全、边界与限制
+
+- **只读隔离**：git 只读任务使用 detached worktree（无 branch），执行后检查 `git status --porcelain`、`HEAD == base_commit` 与诊断 diff；任何变化或检查失败都会标记 `readonly_violation`，拒绝续聊。folder 只读任务默认 `[folders] readonly_mode = "copy"` 复制快照；`"hash"` 为回退模式，在原目录执行且只做前后目录摘要校验，不提供写入隔离。
+- **不自动合并、不自动 push**：任务在独立 worktree/分支执行，源项目和主分支不被自动修改。group `integrate` 在 `integration/<group_id>` 分支和独立 integration worktree 中顺序合并并运行 `verify_cmd`；冲突或 verify 失败保留现场和 `conflict_files`，需人工处理后再 `--continue` 或 `--reset`。
+- **prompt 仅走 stdin**：worker 通过 stdin 把 prompt 投递给 agent；`runs\...\prompt.md` 只记录 `prompt_chars`、`prompt_sha256` 与投递元数据，不落正文；数据库不保存 prompt 正文。generic 适配器不允许 prompt 进入 argv。
+- **密钥与脱敏**：不要把 API Key、token 或账户信息写入代码、配置、prompt、日志或提交。子进程环境为 `minimal_env` + agent 配置的 `env_allowlist`（只列变量名，不写值）；输出、错误与 Advisor 导出会做脱敏。测试只使用假密钥验证脱敏。
+- **插件与命令**：本地插件是可信代码，只从 `ORCH_HOME/adapters/` 按需加载；`.cmd`/`.bat` 命令使用 `cmd.exe /d /s /c` 编码，并拒绝含 `"`、`%`、`!`、CR/LF 的参数。worker 进程通过 Windows Job Object 和 creation token 做归属与回收校验。
+- **清理边界**：`task cleanup` 立即清理指定对象；`task prune` 默认 dry-run、加 `--apply` 才清理候选。两者只删除临时 worktree/snapshot 和可清理的已结束 group integration worktree；不删除 git 分支、`runs\`、`state.db` 行、`trae-home`、`agents\`、`advisors\`。没有后台 daemon 或计划任务。
+- **Advisor 限制**：`active` 模式仅让白名单字段 `timeout_hint_sec` 生效，且不覆盖显式 `--timeout`；`agent_ranking`、`risk_flags`、`labels` 只记录不生效。
+- **配置校验**：`config.toml` 的 limits/timeouts/advisor/git/folders/cli/retention 字段类型与范围在加载时校验，非法返回 `config_invalid`；`doctor` 的 `agent_configs` 会报告损坏或非法的 `agents/*.toml`。
+
+### 常见错误码
+
+| 错误码 | 含义 |
+| --- | --- |
+| `invalid_argument` | 参数、路径、时间或 prompt 文件非法；argparse 解析错误退出码为 2 |
+| `not_found` / `already_exists` / `target_not_empty` | 项目、任务、agent 不存在；项目重复登记；创建目标非空 |
+| `config_invalid` | `config.toml` 或 agent 配置字段非法 |
+| `command_not_found` | 内置/generic agent 的命令不存在，或首项为空 |
+| `adapter_error` / `adapter_api_incompatible` | 未知 kind、插件加载/实例化失败、`ADAPTER_CLASS`/`kind` 非法，或 `ADAPTER_API_VERSION` 不匹配 |
+| `agent_disabled` / `unsupported_permission` / `unsupported_resume` | agent 被禁用、不支持所请求权限或续聊 |
+| `session_missing` / `invalid_session_id` | 任务无可用 session id，或 session id 不符合格式约束 |
+| `folder_write_forbidden` / `readonly_violation` / `worktree_cleaned` | folder 项目只允许只读任务；只读隔离被破坏；worktree 已清理无法续聊 |
+| `cannot_cleanup` / `cleanup_failed` / `cannot_cancel` / `already_running` | 任务仍在运行/group 正在集成；清理失败；任务无法取消；重复运行 |
+| `group_busy` / `group_closed` | group 锁冲突；group 已关闭，不能继续添加或续聊 |
+| `no_children` / `children_not_done` / `integration_*` | group 无子任务或子任务未全部完成；集成进行中、需解决、不可续、已过期或失败 |
+| `unsafe_command_argument` / `worker_spawn_failed` / `advisor_failed` | `.cmd` 参数不安全；worker 启动/注册失败；Advisor 阶段失败 |
+| `internal_error` | 未预期的内部异常（已脱敏） |
+
+更多适配器错误与契约见 [`docs/ADAPTERS.md`](docs/ADAPTERS.md)。
+
+## 测试、发布与开发
+
+- 提交前快速门禁：`pwsh -NoProfile -File scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E`
+- 全量门禁：`pwsh -NoProfile -File scripts/check.ps1`（`compileall` + unittest + `e2e/run_e2e.py`，期望输出 `GATE PASSED`）
+- 构建发布包：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist`
+  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.1.0`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
+  - 输出：`dist\orch-v0.1.0-win64.zip`（顶层目录 `orch-v0.1.0\`）与 `dist\SHA256SUMS`（格式 `<lowercase sha256>  orch-v0.1.0-win64.zip`）
+  - 仅按显式白名单复制，排除 `.git`、`dist`、`orch-data`、`secrets`、`.ssh`、`state.db`、`runs`、`worktrees`、缓存、`.env*` 与 key/token 文件，并对 staging 的相对路径与文件内容做私有路径/敏感内容扫描。
+- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.1.0-win64.zip`
+  - 参数：`-Package`（ZIP 路径，也支持已解压目录）、`-KeepTemp`（保留临时目录）
+  - ZIP 模式要求文件名严格匹配 `orch-v<ver>-win64.zip`（否则直接失败），并校验 `<ver>` 与包内 `orch/__init__.py` 的 `__version__` 一致；目录模式直接从包内 `orch/__init__.py` 推导版本。随后断言 `orch --version` 输出 `orch <ver>`，再验证默认 home 下的 doctor/state.db、默认仅 mock、包内 E2E、`task prune`、临时 generic fake CLI 与本地插件
+  - 验证期间切换到安装根目录运行（确保 `-m orch` 导入被验证包自身）并设置 `PYTHONDONTWRITEBYTECODE=1`；结束时恢复原工作目录与环境变量并清理临时目录，最终检查包目录无 `__pycache__`/`*.pyc`；清理失败会打印 WARNING 并返回非零
+- CI：`.github/workflows/ci.yml` 在 `windows-latest` 上用 Python 3.11 / 3.12 / 3.13 矩阵运行全量 `scripts/check.ps1`；Python 3.12 额外执行构建与干净安装验证，验证步骤从 `orch/__init__.py` 读取版本构造 `dist\orch-v<ver>-win64.zip` 并断言产物存在。
+
+测试使用临时 `ORCH_HOME`、临时 `LOCALAPPDATA` 与临时 git 仓库，不触碰真实项目、真实用户目录或真实凭据。
+
+## 文档索引
+
+- [`docs/ADAPTERS.md`](docs/ADAPTERS.md)：适配器契约、generic 字段表、本地插件示例与错误码
+- [`CONTRIBUTING.md`](CONTRIBUTING.md)：环境准备、本地门禁、提交/PR 约定、测试与新增适配器
+- [`SECURITY.md`](SECURITY.md)：支持版本、漏洞报告方式、密钥与插件安全边界
+- [`CHANGELOG.md`](CHANGELOG.md)：版本变更记录
+- [`LICENSE`](LICENSE)：MIT 许可证
+- [`VISION.md`](VISION.md)：产品目标、非目标与长期边界
+- [`AGENTS.md`](AGENTS.md)：贡献者与维护者的开发协作规则

@@ -1,0 +1,30 @@
+# Changelog
+
+本项目的所有重要变更都记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
+
+## [0.1.0] - 2026-12-25
+
+### Added
+
+- Windows 首发版本：本地多智能体控制层，支持项目登记、异步任务、独立 git worktree 与 folder 只读快照。
+- 任务生命周期：`task submit` / `status` / `list` / `result` / `continue` / `cancel` / `cleanup` / `prune`，以及 SQLite 状态库、产物与 diff 保留。
+- 只读隔离：git detached worktree + fail-closed 校验；folder 默认 copy 快照模式与 hash 回退模式；`readonly_violation` 检测。
+- 并行 group 与 `task integrate`：独立 integration worktree/分支、顺序合并、项目 `verify_cmd`、冲突/verify 失败现场保留、`--continue` 与 `--reset`。
+- Advisor：rule provider、`off` / `shadow` / `active` 模式、决策记录、`status` / `list` / `check` / `export`；`active` 仅应用 `timeout_hint_sec`。
+- 适配器：内置 `mock`、`codex`、`trae`、`opencode`、`dsh`；可移植命令发现（`ORCH_<ID>_CMD` / `ORCH_<KIND>_CMD`）与 `command_not_found` 预检。
+- `generic` 配置型适配器：仅 TOML 配置，prompt 只走 stdin，支持 `jsonl` / `json` / `text` 输出、session 提取与权限映射。
+- 本地插件适配器：`ORCH_HOME/adapters/<kind>.py` 接入，`ADAPTER_API_VERSION = 1` + `ADAPTER_CLASS`，按需懒加载且不覆盖内置/generic。
+- 命令行入口 `bin\orch.cmd`：按 `ORCH_PYTHON` → `py -3` → `python` 查找 Python 3.11+，仅使用标准库；支持 `--json` 响应（命令/协议错误返回 error envelope，`doctor` 在配置加载成功后返回 `checks` 等字段，`agent probe`/`smoke` 与 `advisor check` 返回各自业务字段）。
+- 脱敏与进程管理：agent 最小环境 + `env_allowlist`、敏感信息脱敏、Windows Job Object 与 creation token 归属校验。
+- 清理与 retention：`config.toml` 的 `[retention]`、`task cleanup` 立即清理指定对象、`task prune` 默认 dry-run 与 `--apply` 显式清理；不删除分支、`runs/` 或数据库行。
+- 发布与验证基础设施：MIT `LICENSE`、`README.md`、`CONTRIBUTING.md`、`SECURITY.md`、`AGENTS.md`、`VISION.md`、`docs/ADAPTERS.md`、`pyproject.toml` 本地元数据。
+- 发布脚本：`scripts/build_release.ps1`（显式白名单打包、版本一致性校验、排除运行数据/缓存/密钥、相对路径与内容敏感扫描、生成 `orch-v0.1.0-win64.zip` 与 `SHA256SUMS`）与 `scripts/verify_install.ps1`（临时环境干净安装验证、ZIP 严格命名与版本推导、禁止生成字节码缓存、临时目录清理失败返回非零）。
+- CI：`.github/workflows/ci.yml` 在 `windows-latest` 上运行 Python 3.11 / 3.12 / 3.13 全量门禁，并在 Python 3.12 上构建与验证发布包；验证步骤从 `orch/__init__.py` 推导包名并断言产物存在。
+
+### Limitations
+
+- 首发仅支持 Windows 10/11；不提供 GUI、常驻 daemon 或跨平台进程层。
+- 不自动合并主分支、不自动 push、不自动解决冲突、不自动修复；group 集成冲突需人工处理。
+- Advisor `active` 模式仅应用白名单字段 `timeout_hint_sec`；`agent_ranking`、`risk_flags`、`labels` 只记录不生效。
+- folder `hash` 只读模式不提供写入隔离。
+- 不发布到 PyPI；请通过 git clone 或发布 ZIP 使用。

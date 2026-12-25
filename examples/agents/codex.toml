@@ -1,0 +1,26 @@
+# orch 示例：内置 codex 适配器（kind = "codex"）。
+#
+# 使用方法：把本文件复制到 ORCH_HOME/agents/codex.toml
+# （默认 ORCH_HOME 为 %LOCALAPPDATA%\orch-data，可用环境变量 ORCH_HOME 覆盖）。
+# 首次运行只会自动生成 mock.toml，其他 agent 需要按需从 examples/agents/ 复制。
+# 若 codex 不在 PATH 中，可设置环境变量 ORCH_CODEX_CMD 为 codex 可执行文件完整路径，
+# 或直接把下面的 command 改成完整路径。
+
+id = "codex"
+kind = "codex"
+command = "codex"
+enabled = true
+capabilities = ["exec_json", "resume", "read_only", "workspace_write", "full_access"]
+
+# 子进程只继承最小环境 + 这里列出的变量名（只写变量名，不写值）。
+env_allowlist = [
+  "DEEPSEEK_API_KEY",
+  "OPENAI_API_KEY",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "ALL_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+]

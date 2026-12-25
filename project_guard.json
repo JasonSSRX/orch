@@ -1,0 +1,26 @@
+{
+  "max_lines_per_file": 500,
+  "grandfathered_line_limits": {},
+  "line_count_globs": [
+    "*.py"
+  ],
+  "line_count_exclude": [
+    "data/**",
+    "outputs/**",
+    "runs/**",
+    "runtime/**",
+    "artifacts/**",
+    "logs/**",
+    ".venv/**",
+    "venv/**",
+    "**/__pycache__/**"
+  ],
+  "forbidden_paths": [
+    "secrets/**",
+    "data/raw/**",
+    ".env"
+  ],
+  "lint_command": "python -m compileall -q orch tests e2e",
+  "test_command": "python -m unittest discover -s tests -v",
+  "e2e_command": "python e2e/run_e2e.py"
+}

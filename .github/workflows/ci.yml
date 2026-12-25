@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Full project gate
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/check.ps1
+
+      - name: Build release package
+        if: matrix.python-version == '3.12'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist
+
+      - name: Verify clean install
+        if: matrix.python-version == '3.12'
+        shell: pwsh
+        run: |
+          $init = Get-Content -Raw -LiteralPath 'orch\__init__.py'
+          $match = [System.Text.RegularExpressions.Regex]::Match($init, '__version__\s*=\s*["'']([^"'']+)["'']')
+          if (-not $match.Success) { throw 'Could not read __version__ from orch/__init__.py' }
+          $version = $match.Groups[1].Value.Trim()
+          $package = Join-Path 'dist' "orch-v$version-win64.zip"
+          if (-not (Test-Path -LiteralPath $package -PathType Leaf)) { throw "Release package not found: $package" }
+          pwsh -NoProfile -File scripts/verify_install.ps1 -Package $package

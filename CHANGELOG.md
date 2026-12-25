@@ -2,6 +2,22 @@
 
 本项目的所有重要变更都记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.2.0] - 2026-12-25
+
+### Added
+
+- 优先级排队调度：`--priority` 真正参与 worker claim 顺序（`high` > `normal` > `low`，同优先级 FIFO），按每个候选自身 agent 的并发上限跳过不可行候选，不抢占运行中任务。
+- 任务观测：`task wait` 轮询普通任务到终态并返回结果 payload；`task logs` 按 turn 查看 `events.jsonl` / `stderr.log` / `result.md` 的最后 `n` 行脱敏内容。
+- 运行时长与心跳：worker 在等待子进程期间每约 5 秒刷新 `tasks.updated_at`；`task status` 新增 `elapsed_sec`、`heartbeat_at`、`heartbeat_age_sec` 及对应文本输出。
+- 项目生命周期：`project update` 修改名称、base ref、setup/verify 命令与默认 agent；`project remove` 在无任务引用时删除项目。
+- 任务重试：`task retry` 为 `failed` / `timeout` 普通任务追加新 turn，清空 `agent_session_id` 并以新会话执行，同时保留 worktree、分支与历史 turns/runs。
+- 新错误码：`wait_timeout`、`task_not_retryable`、`project_in_use`。
+
+### Changed
+
+- `task status`、`task wait`、`task logs`、`task retry`、`project update`、`project remove` 的 CLI 参数、JSON payload 与文本输出同步扩展；CLI parser 描述移除过时的 `(P0)`。
+- `--priority` 从仅入库字段变为实际调度依据；高优先级只影响排队顺序，不抢占运行中任务。
+
 ## [0.1.0] - 2026-12-25
 
 ### Added

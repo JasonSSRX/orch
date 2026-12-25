@@ -18,7 +18,7 @@
 - 验收前全量检查：`pwsh -NoProfile -File scripts/check.ps1`
 - 不允许跳过失败的 lint、forbidden-path、文件行数或测试检查。
 - `*.py` 单文件不超过 500 行；不修改 `scripts/check.ps1` 放宽门禁，不删除或跳过失败测试。
-- 发布相关改动额外运行：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist` 与 `pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.1.0-win64.zip`。
+- 发布相关改动额外运行：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist` 与 `pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.0-win64.zip`。
 
 ## 禁止事项
 

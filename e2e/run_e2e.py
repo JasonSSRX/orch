@@ -187,6 +187,74 @@ def main():
         if not cleanup1["cleaned"] or Path(status2["worktree_path"]).exists():
             fail(f"cleanup failed: {cleanup1}")
 
+        empty_proj, _ = run_orch(home, [
+            "project", "create", "--parent", str(tmp), "--name", "e2eempty",
+            "--kind", "folder",
+        ])
+        empty_id = empty_proj["project"]["id"]
+        updated_proj, _ = run_orch(home, [
+            "project", "update", empty_id, "--name", "e2eempty2",
+            "--setup-cmd", "echo setup", "--verify-cmd", "echo verify",
+            "--default-agent", "mock",
+        ])
+        if (updated_proj["name"] != "e2eempty2"
+                or updated_proj["default_agent"] != "mock"
+                or updated_proj["project"]["setup_cmd"] != "echo setup"
+                or updated_proj["project"]["verify_cmd"] != "echo verify"):
+            fail(f"project update mismatch: {updated_proj}")
+        removed_proj, _ = run_orch(home, ["project", "remove", empty_id])
+        if not removed_proj["removed"] or removed_proj["name"] != "e2eempty2":
+            fail(f"project remove mismatch: {removed_proj}")
+        print("e2e: project update/remove ok")
+
+        retry_prompt = write_prompt(
+            tmp, "retry_fail.md",
+            "MOCK_WRITE retry1.txt first\nMOCK_EXIT 1\nMOCK_FINAL E2E_RETRY_FAIL\n",
+        )
+        retry_submit, _ = run_orch(home, [
+            "task", "submit", "--project", project["id"], "--title", "e2e retry",
+            "--agent", "mock", "--prompt-file", str(retry_prompt),
+        ])
+        retry_id = retry_submit["task_id"]
+        tracked.append(retry_id)
+        failed_wait, _ = run_orch(home, [
+            "task", "wait", retry_id, "--timeout", "30s",
+        ])
+        if failed_wait["status"] != "failed" or failed_wait["error_code"] != "agent_exit_1":
+            fail(f"retry initial failure unexpected: {failed_wait}")
+        old_session = failed_wait["agent_session_id"]
+        retry_prompt2 = write_prompt(
+            tmp, "retry_ok.md",
+            "MOCK_WRITE retry2.txt second\nMOCK_FINAL E2E_RETRY_OK\n",
+        )
+        retried, _ = run_orch(home, [
+            "task", "retry", retry_id, "--prompt-file", str(retry_prompt2),
+            "--timeout", "2m",
+        ])
+        if retried["status"] != "queued" or retried["turn_no"] != 2:
+            fail(f"retry response unexpected: {retried}")
+        retry_waited, _ = run_orch(home, [
+            "task", "wait", retry_id, "--timeout", "30s",
+        ])
+        if retry_waited["status"] != "done" or "E2E_RETRY_OK" not in retry_waited["final_message"]:
+            fail(f"retry did not succeed: {retry_waited}")
+        retry_status, _ = run_orch(home, ["task", "status", retry_id])
+        if (retry_status["turn_count"] != 2 or retry_status["retry_count"] != 1
+                or retry_status["agent_session_id"] == old_session):
+            fail(f"retry status mismatch: {retry_status}")
+        logs2, _ = run_orch(home, ["task", "logs", retry_id, "--tail", "5"])
+        if (logs2["turn_no"] != 2 or logs2["status"] != "done"
+                or "E2E_RETRY_OK" not in logs2["result"]):
+            fail(f"logs latest turn unexpected: {logs2}")
+        for key in ("events", "stderr", "result", "events_truncated",
+                    "stderr_truncated", "result_truncated"):
+            if key not in logs2:
+                fail(f"logs payload missing {key}: {logs2}")
+        logs1, _ = run_orch(home, ["task", "logs", retry_id, "--turn", "1", "--tail", "5"])
+        if logs1["turn_no"] != 1 or logs1["status"] != "failed":
+            fail(f"logs turn 1 unexpected: {logs1}")
+        print("e2e: wait/retry/logs ok")
+
         folder_proj, _ = run_orch(home, [
             "project", "create", "--parent", str(tmp), "--name", "e2efolder",
             "--kind", "folder",
@@ -272,6 +340,71 @@ def main():
                 if key not in record:
                     fail(f"export missing key {key}")
         print("e2e: advisor ok")
+
+        cfg_file = home / "config.toml"
+        original_cfg = cfg_file.read_text(encoding="utf-8")
+        if "mock = 3" not in original_cfg:
+            fail("default config.toml missing mock = 3")
+        cfg_file.write_text(original_cfg.replace("mock = 3", "mock = 1", 1), encoding="utf-8")
+        try:
+            block_prompt = write_prompt(tmp, "pblock.md", "MOCK_SLEEP 5\nMOCK_FINAL BLOCK\n")
+            blocker, _ = run_orch(home, [
+                "task", "submit", "--project", project["id"], "--title", "e2e blocker",
+                "--agent", "mock", "--prompt-file", str(block_prompt),
+            ])
+            blocker_id = blocker["task_id"]
+            tracked.append(blocker_id)
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                bstat, _ = run_orch(home, ["task", "status", blocker_id])
+                if bstat["status"] == "running":
+                    break
+                if bstat["status"] in TERMINAL:
+                    fail(f"blocker finished early: {bstat}")
+                time.sleep(0.1)
+            else:
+                fail("priority blocker did not reach running")
+            low_prompt = write_prompt(
+                tmp, "plow.md", "MOCK_SLEEP 1.5\nMOCK_FINAL PRIORITY_LOW\n",
+            )
+            high_prompt = write_prompt(
+                tmp, "phigh.md", "MOCK_SLEEP 1.5\nMOCK_FINAL PRIORITY_HIGH\n",
+            )
+            low, _ = run_orch(home, [
+                "task", "submit", "--project", project["id"], "--title", "e2e low",
+                "--agent", "mock", "--prompt-file", str(low_prompt), "--priority", "low",
+            ])
+            high, _ = run_orch(home, [
+                "task", "submit", "--project", project["id"], "--title", "e2e high",
+                "--agent", "mock", "--prompt-file", str(high_prompt), "--priority", "high",
+            ])
+            low_id = low["task_id"]
+            high_id = high["task_id"]
+            tracked.extend([low_id, high_id])
+            first_claimed = None
+            low_stat = high_stat = None
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                low_stat, _ = run_orch(home, ["task", "status", low_id])
+                high_stat, _ = run_orch(home, ["task", "status", high_id])
+                if high_stat["status"] != "queued":
+                    first_claimed = "high"
+                    break
+                if low_stat["status"] != "queued":
+                    first_claimed = "low"
+                    break
+                time.sleep(0.1)
+            if first_claimed != "high":
+                fail(
+                    f"priority order wrong: first={first_claimed} low={low_stat} high={high_stat}",
+                )
+            if low_stat["status"] != "queued":
+                fail(f"low priority was not held back: {low_stat}")
+            wait_task(home, high_id)
+            wait_task(home, low_id)
+            print("e2e: priority scheduling ok")
+        finally:
+            cfg_file.write_text(original_cfg, encoding="utf-8")
 
         text_mode = run_raw(home, ["project", "list"])
         if text_mode.returncode != 0 or "e2eproj" not in text_mode.stdout:

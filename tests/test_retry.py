@@ -1,0 +1,249 @@
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from helpers import (
+    create_project, execute_sql, orch_json, query_rows, submit, temp_dir, wait_task,
+    write_file,
+)
+from orch import db
+from orch.config import load_config
+from orch.retry_ops import retry_task
+
+
+def _wait_running(home, task_id, timeout=15):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        status, _ = orch_json(home, ["task", "status", task_id])
+        if status["status"] == "running":
+            return status
+        time.sleep(0.1)
+    raise AssertionError(f"task {task_id} did not reach running")
+
+
+class RetryTest(unittest.TestCase):
+    def test_retry_creates_new_turn_and_clears_session_and_error_state(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            project = create_project(home, tmp_path, "pretry", "git")
+            p1 = write_file(
+                tmp_path / "r1.md",
+                "MOCK_WRITE a.txt first\nMOCK_EXIT 1\nMOCK_FINAL FIRST_FAIL\n",
+            )
+            resp, _ = submit(home, project["id"], "retry task", p1)
+            tid = resp["task_id"]
+            failed = wait_task(home, tid)
+            self.assertEqual(failed["status"], "failed")
+            self.assertEqual(failed["error_code"], "agent_exit_1")
+            old_session = failed["agent_session_id"]
+            self.assertTrue(old_session)
+            old_turn = failed["latest_turn"]["id"]
+            old_run_dir = Path(failed["latest_turn"]["run_dir"])
+            self.assertTrue((old_run_dir / "result.md").is_file())
+            p2 = write_file(
+                tmp_path / "r2.md",
+                "MOCK_WRITE b.txt second\nMOCK_FINAL RETRY_SECOND\n",
+            )
+            conn = db.connect(home)
+            try:
+                cfg = load_config(home)
+                args = SimpleNamespace(task_id=tid, prompt_file=str(p2), timeout="2m")
+                with mock.patch("orch.retry_ops.spawn_worker", return_value=424242), \
+                        mock.patch("orch.retry_ops.process_start_token", return_value="faketoken"):
+                    payload = retry_task(conn, cfg, home, args)
+                self.assertTrue(payload["ok"])
+                self.assertEqual(payload["task_id"], tid)
+                self.assertEqual(payload["status"], "queued")
+                self.assertEqual(payload["turn_no"], 2)
+                self.assertEqual(payload["timeout_sec"], 120)
+                self.assertEqual(payload["worker_pid"], 424242)
+                self.assertNotEqual(payload["turn_id"], old_turn)
+                self.assertTrue(payload["advisor_decision_id"])
+
+                row = db.fetchone(conn, "SELECT * FROM tasks WHERE id = ?", (tid,))
+                self.assertEqual(row["status"], "queued")
+                self.assertIsNone(row["error_code"])
+                self.assertIsNone(row["exit_code"])
+                self.assertIsNone(row["duration_ms"])
+                self.assertEqual(row["worker_pid"], 424242)
+                self.assertEqual(row["worker_token"], "faketoken")
+                self.assertIsNone(row["agent_pid"])
+                self.assertIsNone(row["agent_token"])
+                self.assertIsNone(row["verify_status"])
+                self.assertEqual(row["conflict_files"], "[]")
+                self.assertIsNone(row["agent_session_id"])
+                self.assertEqual(row["active_turn_id"], payload["turn_id"])
+                self.assertEqual(row["prompt_path"], str(p2.resolve()))
+                self.assertEqual(row["turn_count"], 2)
+                self.assertEqual(row["retry_count"], 1)
+                self.assertEqual(row["timeout_sec"], 120)
+                self.assertEqual(row["branch"], failed["branch"])
+                self.assertEqual(row["worktree_path"], failed["worktree_path"])
+                self.assertEqual(row["worktree_cleaned"], 0)
+                turns = db.fetchall(
+                    conn, "SELECT * FROM task_turns WHERE task_id = ? ORDER BY turn_no", (tid,),
+                )
+                self.assertEqual([t["turn_no"] for t in turns], [1, 2])
+                self.assertEqual(turns[0]["status"], "failed")
+                self.assertEqual(turns[0]["session_id"], old_session)
+                self.assertEqual(turns[1]["id"], payload["turn_id"])
+                self.assertEqual(turns[1]["status"], "queued")
+                self.assertTrue((old_run_dir / "result.md").is_file())
+                decisions = db.fetchall(
+                    conn,
+                    "SELECT attempt FROM advisor_decisions WHERE task_id = ? ORDER BY attempt",
+                    (tid,),
+                )
+                self.assertEqual([d["attempt"] for d in decisions], [1, 2])
+            finally:
+                conn.close()
+
+    def test_retry_cli_failure_then_success(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            project = create_project(home, tmp_path, "pretrycli", "git")
+            p1 = write_file(
+                tmp_path / "c1.md",
+                "MOCK_WRITE c1.txt first\nMOCK_EXIT 1\nMOCK_FINAL CLI_FAIL\n",
+            )
+            resp, _ = submit(home, project["id"], "retry cli", p1)
+            tid = resp["task_id"]
+            failed = wait_task(home, tid)
+            self.assertEqual(failed["status"], "failed")
+            old_session = failed["agent_session_id"]
+            p2 = write_file(
+                tmp_path / "c2.md",
+                "MOCK_WRITE c2.txt second\nMOCK_FINAL RETRY_CLI_OK\n",
+            )
+            retried, proc = orch_json(
+                home, ["task", "retry", tid, "--prompt-file", str(p2), "--timeout", "2m"],
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(retried["turn_no"], 2)
+            self.assertEqual(retried["status"], "queued")
+            self.assertTrue(retried["ok"])
+            done = wait_task(home, tid)
+            self.assertEqual(done["status"], "done", done)
+            self.assertEqual(done["turn_count"], 2)
+            self.assertEqual(done["retry_count"], 1)
+            self.assertTrue(done["agent_session_id"])
+            self.assertNotEqual(done["agent_session_id"], old_session)
+            turns = query_rows(
+                home, "SELECT turn_no, status, session_id FROM task_turns"
+                " WHERE task_id = ? ORDER BY turn_no", (tid,),
+            )
+            self.assertEqual([(t["turn_no"], t["status"]) for t in turns],
+                             [(1, "failed"), (2, "done")])
+            self.assertEqual(turns[0]["session_id"], old_session)
+            self.assertNotEqual(turns[1]["session_id"], old_session)
+            result, _ = orch_json(home, ["task", "result", tid])
+            self.assertEqual(result["final_message"].strip(), "RETRY_CLI_OK")
+            self.assertEqual(result["turn_no"], 2)
+
+    def test_retry_rejects_done_cancelled_and_group(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            project = create_project(home, tmp_path, "pretrybad", "git")
+            p1 = write_file(tmp_path / "d1.md", "MOCK_WRITE d.txt x\nMOCK_FINAL DONE\n")
+            resp, _ = submit(home, project["id"], "done task", p1)
+            tid = resp["task_id"]
+            self.assertEqual(wait_task(home, tid)["status"], "done")
+            p2 = write_file(tmp_path / "d2.md", "MOCK_FINAL AGAIN\n")
+            data, proc = orch_json(
+                home, ["task", "retry", tid, "--prompt-file", str(p2)], expect_ok=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertFalse(data["ok"])
+            self.assertEqual(data["error"]["code"], "task_not_retryable")
+            turns = query_rows(
+                home, "SELECT COUNT(*) AS c FROM task_turns WHERE task_id = ?", (tid,),
+            )
+            self.assertEqual(turns[0]["c"], 1)
+            execute_sql(home, "UPDATE tasks SET status = 'cancelled' WHERE id = ?", (tid,))
+            data, _ = orch_json(
+                home, ["task", "retry", tid, "--prompt-file", str(p2)], expect_ok=False,
+            )
+            self.assertEqual(data["error"]["code"], "task_not_retryable")
+
+            group, _ = orch_json(
+                home, ["task", "group", "--project", project["id"], "--title", "g"],
+            )
+            data, _ = orch_json(
+                home, ["task", "retry", group["group_id"], "--prompt-file", str(p2)],
+                expect_ok=False,
+            )
+            self.assertEqual(data["error"]["code"], "invalid_argument")
+
+    def test_retry_rejects_running_cleaned_readonly_and_closed_group(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            project = create_project(home, tmp_path, "pretrymore", "git")
+            p2 = write_file(tmp_path / "mp.md", "MOCK_FINAL MORE\n")
+
+            running_prompt = write_file(tmp_path / "run.md", "MOCK_SLEEP 4\nMOCK_FINAL R\n")
+            resp, _ = submit(home, project["id"], "running task", running_prompt)
+            running_id = resp["task_id"]
+            _wait_running(home, running_id)
+            data, proc = orch_json(
+                home, ["task", "retry", running_id, "--prompt-file", str(p2)],
+                expect_ok=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(data["error"]["code"], "already_running")
+            orch_json(home, ["task", "cancel", running_id])
+
+            fail_prompt = write_file(tmp_path / "fail.md", "MOCK_EXIT 1\nMOCK_FINAL F\n")
+            cleaned_resp, _ = submit(home, project["id"], "cleanup task", fail_prompt)
+            cleaned_id = cleaned_resp["task_id"]
+            self.assertEqual(wait_task(home, cleaned_id)["status"], "failed")
+            orch_json(home, ["task", "cleanup", cleaned_id])
+            data, _ = orch_json(
+                home, ["task", "retry", cleaned_id, "--prompt-file", str(p2)],
+                expect_ok=False,
+            )
+            self.assertEqual(data["error"]["code"], "worktree_cleaned")
+
+            folder = create_project(home, tmp_path, "pretryro", "folder")
+            ro_prompt = write_file(
+                tmp_path / "ro.md", "MOCK_WRITE rogue.txt bad\nMOCK_FINAL RO\n",
+            )
+            ro_resp, _ = submit(
+                home, folder["id"], "readonly task", ro_prompt,
+                extra=["--permission", "read-only"],
+            )
+            ro_id = ro_resp["task_id"]
+            ro_status = wait_task(home, ro_id)
+            self.assertEqual(ro_status["status"], "failed")
+            self.assertEqual(ro_status["error_code"], "readonly_violation")
+            data, _ = orch_json(
+                home, ["task", "retry", ro_id, "--prompt-file", str(p2)],
+                expect_ok=False,
+            )
+            self.assertEqual(data["error"]["code"], "readonly_violation")
+
+            group, _ = orch_json(
+                home, ["task", "group", "--project", project["id"], "--title", "closed"],
+            )
+            gid = group["group_id"]
+            child_resp, _ = submit(
+                home, project["id"], "child fail", fail_prompt,
+                extra=["--parent-task", gid],
+            )
+            child_id = child_resp["task_id"]
+            self.assertEqual(wait_task(home, child_id)["status"], "failed")
+            execute_sql(home, "UPDATE tasks SET status = 'verified' WHERE id = ?", (gid,))
+            data, _ = orch_json(
+                home, ["task", "retry", child_id, "--prompt-file", str(p2)],
+                expect_ok=False,
+            )
+            self.assertEqual(data["error"]["code"], "group_closed")
+
+
+if __name__ == "__main__":
+    unittest.main()

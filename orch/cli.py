@@ -11,8 +11,12 @@ from .agent_ops import agent_list, agent_probe, agent_smoke, doctor
 from .config import ensure_home, load_config
 from .errors import OrchError
 from .integration import integrate_group
-from .projects import add_project, create_project, list_projects
+from .observe_ops import task_logs, wait_task
+from .projects import (
+    add_project, create_project, list_projects, remove_project, update_project,
+)
 from .retention import auto_prune_after_submit, prune_tasks
+from .retry_ops import retry_task
 from .security import redact, redact_obj
 from .task_ops import (
     cancel_task, cleanup_task, task_list, task_result, task_status,
@@ -27,7 +31,7 @@ class OrchArgumentParser(argparse.ArgumentParser):
 
 def build_parser():
     parser = OrchArgumentParser(
-        prog="orch", description="orch multi-agent control layer (P0)",
+        prog="orch", description="orch multi-agent control layer",
     )
     parser.add_argument("--version", action="version", version=f"orch {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True, parser_class=OrchArgumentParser)
@@ -63,6 +67,15 @@ def build_parser():
     p_create.add_argument("--setup-cmd", dest="setup_cmd")
     p_create.add_argument("--verify-cmd", dest="verify_cmd")
     p_create.add_argument("--default-agent", dest="default_agent")
+    p_update = project_sub.add_parser("update")
+    p_update.add_argument("project_id")
+    p_update.add_argument("--name")
+    p_update.add_argument("--base-ref", dest="base_ref")
+    p_update.add_argument("--setup-cmd", dest="setup_cmd")
+    p_update.add_argument("--verify-cmd", dest="verify_cmd")
+    p_update.add_argument("--default-agent", dest="default_agent")
+    p_remove = project_sub.add_parser("remove")
+    p_remove.add_argument("project_id")
     project_sub.add_parser("list")
 
     task = sub.add_parser("task", help="task lifecycle")
@@ -99,6 +112,17 @@ def build_parser():
     t_continue.add_argument("task_id")
     t_continue.add_argument("--prompt-file", dest="prompt_file", required=True)
     t_continue.add_argument("--timeout")
+    t_wait = task_sub.add_parser("wait")
+    t_wait.add_argument("task_id")
+    t_wait.add_argument("--timeout", default="30m")
+    t_logs = task_sub.add_parser("logs")
+    t_logs.add_argument("task_id")
+    t_logs.add_argument("--turn", type=int)
+    t_logs.add_argument("--tail", type=int, default=100)
+    t_retry = task_sub.add_parser("retry")
+    t_retry.add_argument("task_id")
+    t_retry.add_argument("--prompt-file", dest="prompt_file", required=True)
+    t_retry.add_argument("--timeout")
     t_integrate = task_sub.add_parser("integrate")
     t_integrate.add_argument("task_id")
     t_integrate_mode = t_integrate.add_mutually_exclusive_group()
@@ -163,6 +187,8 @@ def print_text(args, payload):
         if args.project_cmd == "list":
             for project in payload["projects"]:
                 _print_project(project)
+        elif args.project_cmd == "remove":
+            print(f"removed project={payload['id']} name={payload['name']}")
         else:
             _print_project(payload["project"])
     elif args.cmd == "task":
@@ -179,9 +205,15 @@ def print_text(args, payload):
                 print(f"  branch={payload['branch']} worktree={payload['worktree_path']}")
             if payload.get("conflict_files"):
                 print(f"  conflict_files={payload['conflict_files']}")
+            if any(key in payload for key in ("elapsed_sec", "heartbeat_at", "heartbeat_age_sec")):
+                print(
+                    f"  elapsed_sec={payload.get('elapsed_sec')} "
+                    f"heartbeat_at={payload.get('heartbeat_at')} "
+                    f"heartbeat_age_sec={payload.get('heartbeat_age_sec')}"
+                )
             for child in payload.get("children") or []:
                 print(f"  child {child['id']} status={child['status']}")
-        elif sub == "result":
+        elif sub in ("result", "wait"):
             print(f"task={payload['task_id']} status={payload['status']} error={payload.get('error_code')}")
             if payload.get("final_message"):
                 print(payload["final_message"])
@@ -190,7 +222,12 @@ def print_text(args, payload):
                 value = payload.get(key)
                 if value not in (None, "", []):
                     print(f"{key}: {value}")
-        elif sub in ("submit", "continue"):
+        elif sub == "logs":
+            for key in ("events", "stderr", "result"):
+                print(f"[{key}]")
+                if payload.get(key):
+                    print(payload[key])
+        elif sub in ("submit", "continue", "retry"):
             print(
                 f"task={payload['task_id']} turn={payload['turn_id']} "
                 f"status={payload['status']} worker_pid={payload.get('worker_pid')}"
@@ -287,6 +324,10 @@ def main(argv=None):
                     payload = add_project(conn, home, args)
                 elif args.project_cmd == "create":
                     payload = create_project(conn, home, args)
+                elif args.project_cmd == "update":
+                    payload = update_project(conn, home, args)
+                elif args.project_cmd == "remove":
+                    payload = remove_project(conn, args.project_id)
                 else:
                     payload = list_projects(conn)
                 payload["ok"] = True
@@ -312,6 +353,14 @@ def main(argv=None):
                     payload = cancel_task(conn, cfg, home, args.task_id)
                 elif sub == "continue":
                     payload = continue_task(conn, cfg, home, args)
+                elif sub == "wait":
+                    payload = wait_task(conn, cfg, home, args.task_id, args.timeout)
+                elif sub == "logs":
+                    payload = task_logs(
+                        conn, cfg, home, args.task_id, turn_no=args.turn, tail=args.tail,
+                    )
+                elif sub == "retry":
+                    payload = retry_task(conn, cfg, home, args)
                 elif sub == "integrate":
                     mode = "reset" if args.reset else (
                         "continue" if args.continue_mode else "auto"

@@ -15,6 +15,7 @@ from .process import (
     create_job_for_current_process, process_start_token, terminate_owned, worker_job_name,
 )
 from .readonly_ops import finalize_readonly, is_readonly, isolation_mode
+from .scheduling import pick_claim_candidate
 from .security import agent_env, redact, redact_obj
 from .task_ops import owns_turn, reconcile_dead_workers
 from .util import append_text_safe, now_iso, write_text
@@ -28,23 +29,12 @@ def _try_claim(conn, cfg, task_id, turn_id):
     conn.execute("BEGIN IMMEDIATE")
     try:
         turn = db.fetchone(conn, "SELECT status FROM task_turns WHERE id = ?", (turn_id,))
-        task = db.fetchone(conn, "SELECT status, agent_id FROM tasks WHERE id = ?", (task_id,))
+        task = db.fetchone(conn, "SELECT status FROM tasks WHERE id = ?", (task_id,))
         if not turn or not task or turn["status"] != "queued" or task["status"] != "queued":
             conn.execute("ROLLBACK")
             return False
-        limits = cfg.get("limits", {})
-        global_limit = int(limits.get("global", 3))
-        default_agent_limit = int(limits.get("default_agent_concurrency", 1))
-        agent_id = task["agent_id"]
-        agent_limit = int(limits.get(agent_id, default_agent_limit))
-        running_global = conn.execute(
-            "SELECT COUNT(*) AS c FROM tasks WHERE status = 'running'"
-        ).fetchone()["c"]
-        running_agent = conn.execute(
-            "SELECT COUNT(*) AS c FROM tasks WHERE status = 'running' AND agent_id = ?",
-            (agent_id,),
-        ).fetchone()["c"]
-        if running_global >= global_limit or running_agent >= agent_limit:
+        selected = pick_claim_candidate(conn, cfg)
+        if not selected or selected["task_id"] != task_id or selected["turn_id"] != turn_id:
             conn.execute("ROLLBACK")
             return False
         now = now_iso()
@@ -272,12 +262,20 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
 
             timeout_sec = float(task.get("timeout_sec") or cfg.get("timeouts", {}).get("task_sec", 1800))
             last_check = 0.0
+            last_heartbeat = start_mono
             while proc.poll() is None:
                 now_mono = time.monotonic()
                 if now_mono - start_mono >= timeout_sec:
                     timed_out = True
                     terminate_agent()
                     break
+                if now_mono - last_heartbeat >= 5.0:
+                    last_heartbeat = now_mono
+                    conn.execute(
+                        "UPDATE tasks SET updated_at = ?"
+                        " WHERE id = ? AND active_turn_id = ? AND status = 'running'",
+                        (now_iso(), task_id, turn_id),
+                    )
                 if now_mono - last_check >= 0.15:
                     last_check = now_mono
                     trow = db.fetchone(conn, "SELECT status, active_turn_id FROM tasks WHERE id = ?", (task_id,))

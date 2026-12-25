@@ -2,14 +2,16 @@
 
 orch 是一个面向 Windows 的本地多智能体控制层（local multi-agent control layer）：统一登记本地项目，以异步任务方式调度已有编码 agent，在独立 worktree 或目录快照中执行任务，并保留任务产物、diff、续聊、并行 group 集成结果与 Advisor 决策记录。orch 不替代 agent，也不接管 agent 的安装、登录与全局配置；它只通过命令行参数和子进程环境调用你已配置好的 agent。
 
-当前首发版本为 **v0.1.0**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
+当前版本为 **v0.2.0**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
 
 ## 核心能力
 
-- **项目登记**：支持 `git` 项目（仓库根目录，任务在独立 worktree/分支执行）与 `folder` 项目（只读快照）。
-- **异步任务**：`task submit` 创建并排队任务，由独立 worker 进程执行；任务状态包括 `queued`、`running`、`done`、`failed`、`cancelled`、`timeout`。
+- **项目登记**：支持 `git` 项目（仓库根目录，任务在独立 worktree/分支执行）与 `folder` 项目（只读快照）；`project update` 修改名称、base ref、setup/verify 命令与默认 agent，`project remove` 仅删除没有任务引用的项目。
+- **异步任务**：`task submit` 创建并排队任务，由独立 worker 进程执行；任务状态包括 `queued`、`running`、`done`、`failed`、`cancelled`、`timeout`；`--priority high\|normal\|low` 影响排队顺序但不抢占运行中任务。
+- **任务观测**：`task status` 提供 `elapsed_sec`、`heartbeat_at`、`heartbeat_age_sec`；`task wait` 轮询到终态；`task logs` 查看指定 turn 的脱敏事件、stderr 与结果尾部。
 - **独立 worktree / 快照**：git 任务使用独立 worktree；只读 git 任务使用 detached worktree 并做 fail-closed 隔离校验；folder 只读任务默认复制快照。
 - **续聊**：`task continue` 在同一任务和会话上追加 turn，保留完整 diff 与产物。
+- **重试**：`task retry` 复用原任务/worktree 追加新 turn，以新会话重跑 `failed` / `timeout` 任务。
 - **并行 group / integrate**：`task group` 组织并行子任务，`task integrate` 在独立 integration worktree/分支上顺序合并并执行项目 `verify_cmd`。
 - **Advisor**：记录规则或外部 provider 的决策；`shadow` 只记录，`active` 仅让白名单字段 `timeout_hint_sec` 生效。
 - **适配器**：内置 `mock`、`codex`、`trae`、`opencode`、`dsh`，支持 `generic` 配置型适配器与 `ORCH_HOME/adapters/<kind>.py` 本地插件。
@@ -17,7 +19,7 @@ orch 是一个面向 Windows 的本地多智能体控制层（local multi-agent 
 
 ## 系统要求与首发限制
 
-- **操作系统**：Windows 10/11。v0.1 首发仅支持 Windows，不提供跨平台进程层。
+- **操作系统**：Windows 10/11。当前版本仅支持 Windows，不提供跨平台进程层。
 - **Python**：Python 3.11+，仅使用标准库，无需 `pip install` 运行依赖。
 - **Git**：需在 `PATH` 中可用（`git`）。
 - **PowerShell**：运行 `scripts/check.ps1`、`scripts/build_release.ps1`、`scripts/verify_install.ps1` 推荐 PowerShell 7（`pwsh`）。
@@ -39,13 +41,13 @@ bin\orch.cmd doctor
 
 ### 方式二：发布 ZIP 解压即用
 
-发布包为 `orch-v0.1.0-win64.zip`，压缩包内顶层目录为 `orch-v0.1.0\`。可先用同目录的 `SHA256SUMS` 校验：
+发布包为 `orch-v0.2.0-win64.zip`，压缩包内顶层目录为 `orch-v0.2.0\`。可先用同目录的 `SHA256SUMS` 校验：
 
 ```powershell
-Get-FileHash .\orch-v0.1.0-win64.zip -Algorithm SHA256
+Get-FileHash .\orch-v0.2.0-win64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS
-Expand-Archive .\orch-v0.1.0-win64.zip -DestinationPath C:\tools\orch
-C:\tools\orch\orch-v0.1.0\bin\orch.cmd --version
+Expand-Archive .\orch-v0.2.0-win64.zip -DestinationPath C:\tools\orch
+C:\tools\orch\orch-v0.2.0\bin\orch.cmd --version
 ```
 
 ## 数据目录与示例配置
@@ -82,26 +84,13 @@ Copy-Item examples\agents\codex.toml "$orchHome\agents\codex.toml"
 
 ## 5 分钟 Quickstart
 
-以下流程使用内建 `mock`，不需要外部 CLI、网络或 API Key。`task submit` 与 `task continue` 都是异步的：必须轮询到终态 `done` / `failed` / `cancelled` / `timeout`，确认 `done` 后再读取结果或续聊。下面整段可在仓库根目录的 PowerShell 7 中直接复制执行；示例路径为 `C:\work`，可按需修改 `$work`。
+以下流程使用内建 `mock`，不需要外部 CLI、网络或 API Key。`task submit` 与 `task continue` 都是异步的：用 `task wait` 等到终态 `done` / `failed` / `cancelled` / `timeout`，确认 `done` 后再读取结果或续聊。下面整段可在仓库根目录的 PowerShell 7 中直接复制执行；示例路径为 `C:\work`，可按需修改 `$work`。
 
 ```powershell
 bin\orch.cmd doctor
 if ($LASTEXITCODE -ne 0) { throw "doctor failed" }
 bin\orch.cmd agent list
 if ($LASTEXITCODE -ne 0) { throw "agent list failed" }
-
-function Wait-OrchTask {
-  param([string]$TaskId, [int]$TimeoutSec = 120)
-  $deadline = (Get-Date).AddSeconds($TimeoutSec)
-  while ((Get-Date) -lt $deadline) {
-    $task = bin\orch.cmd task status $TaskId --json | ConvertFrom-Json
-    if ($task.status -in @('done', 'failed', 'cancelled', 'timeout')) {
-      return $task
-    }
-    Start-Sleep -Milliseconds 300
-  }
-  throw "task $TaskId did not reach a terminal status within $TimeoutSec seconds"
-}
 
 $work = 'C:\work'
 New-Item -ItemType Directory -Force $work | Out-Null
@@ -116,7 +105,8 @@ MOCK_FINAL QUICKSTART_OK
 
 $submit = bin\orch.cmd task submit --project $projectId --title "quickstart" --agent mock --prompt-file (Join-Path $work 'quickstart_prompt.md') --json | ConvertFrom-Json
 $taskId = $submit.task_id
-$status = Wait-OrchTask -TaskId $taskId
+$status = bin\orch.cmd task wait $taskId --timeout 120s --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "task wait failed: $($status.error.code)" }
 if ($status.status -ne 'done') { throw "task failed: status=$($status.status) error=$($status.error_code)" }
 bin\orch.cmd task result $taskId --full --json
 
@@ -126,7 +116,8 @@ MOCK_FINAL QUICKSTART_CONTINUE_OK
 '@ | Set-Content -Path (Join-Path $work 'quickstart_next.md') -Encoding utf8
 
 $continue = bin\orch.cmd task continue $taskId --prompt-file (Join-Path $work 'quickstart_next.md') --json | ConvertFrom-Json
-$status = Wait-OrchTask -TaskId $taskId
+$status = bin\orch.cmd task wait $taskId --timeout 120s --json | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw "task wait failed: $($status.error.code)" }
 if ($status.status -ne 'done') { throw "continue failed: status=$($status.status) error=$($status.error_code)" }
 bin\orch.cmd task result $taskId --full --json
 
@@ -183,24 +174,29 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
   - `agent probe --json`：进入探测后返回 `available`、`version`、`error`、`command`、`capabilities` 与可选 `hint`；不可用时退出码 1、`available: false`，payload 仍为 `ok: true` 并带具体 `error`/`hint`。agent 不存在、配置非法或插件加载失败等前置错误才返回 error envelope（`ok: false` + `error`）。
   - `agent smoke --json`：进入执行后返回 `agent_id`、`ok`、`exit_code`、`timed_out`、`final_message`、`session_id`、`duration_ms`、`artifacts_dir`；`ok` 仅在退出码 0、未超时且最终消息非空时为 `true`，否则 `ok: false`、退出码 1（仍返回该 payload，不是 error envelope）。agent 不存在、被禁用、权限不支持或配置/加载错误等前置失败才返回 error envelope。
   - `advisor check --json`：返回 `ok`、`provider`、`checks`、`error`、`model_version`；provider 配置缺失/无效、命令或模型卡检查失败、响应 schema 校验失败时 `ok: false`、退出码 1，仍返回 `checks`/`error` 字段（不是 error envelope）；`config.toml` 非法等早期失败仍返回 error envelope。
-- `--version` 直接输出纯文本 `orch 0.1.0`，不使用 `--json` 响应契约。
+- `--version` 直接输出纯文本 `orch 0.2.0`，不使用 `--json` 响应契约。
 
 | 命令 | 常用参数 / 说明 |
 | --- | --- |
-| `--version` | 纯文本输出 `orch 0.1.0`（不支持 `--json`） |
+| `--version` | 纯文本输出 `orch 0.2.0`（不支持 `--json`） |
 | `doctor` | 配置加载成功后检查 Python、home 可写、SQLite、Git、配置与 agent 配置；核心项失败时 `ok: false` 且退出非零；`config.toml` 非法或早期失败返回 error envelope（无 `checks`） |
 | `agent list` | 列出已发现 agent（`source`: `builtin` / `generic` / `plugin` / `unknown`） |
 | `agent probe <agent_id>` | 探测 agent 可用性；不可用时退出非零、`available: false`、`ok: true` 并返回 `error` 与 `hint`；前置错误为 error envelope |
 | `agent smoke <agent_id>` | 用 read-only 最小 prompt 冒烟，不创建项目/任务记录；返回 `ok`/`exit_code` 等字段；前置加载/权限错误为 error envelope |
 | `project add --path <dir> --kind git\|folder [--name] [--base-ref] [--setup-cmd] [--verify-cmd] [--default-agent]` | 登记已有项目；git 路径必须是仓库顶层目录 |
 | `project create --parent <abs-dir> --name <name> --kind git\|folder [--setup-cmd] [--verify-cmd] [--default-agent]` | 在存在的绝对父目录下创建项目并登记 |
+| `project update <project_id> [--name NAME] [--base-ref REF] [--setup-cmd CMD] [--verify-cmd CMD] [--default-agent AGENT]` | 至少提供一个选项；`--base-ref` 仅 git 项目且 ref 必须存在；`--setup-cmd` / `--verify-cmd` / `--default-agent` 传空字符串表示清空为 `None` |
+| `project remove <project_id>` | 仅当项目没有任何任务（含 group/子任务）引用时删除项目记录；否则返回 `project_in_use`，不删除任务历史 |
 | `project list` | 列出项目 |
 | `task group --project <proj_id> --title <title> [--base-ref <ref>]` | 创建并行 group |
 | `task submit --project <proj_id> --title <title> --agent <agent_id> --prompt-file <file> [--task-type edit\|review\|research\|test] [--permission read-only\|workspace-write\|full-access] [--scope a,b] [--parent-task <group_id>] [--base-ref <ref>] [--timeout 30m] [--priority normal\|high\|low]` | 提交异步任务；`task-type` 默认 `edit`，`review`/`research` 默认只读，其余默认 `workspace-write` |
-| `task status <task_id>` | 查看状态、branch/worktree、children、latest_turn |
+| `task status <task_id>` | 查看状态、branch/worktree、children、latest_turn，以及 `elapsed_sec`、`heartbeat_at`、`heartbeat_age_sec` |
 | `task list [--project <proj_id>] [--status <status>]` | 列出任务 |
 | `task result <task_id> [--full]` | 查看最终消息、changed_files、diff_stat、产物路径；默认按 `cli.preview_chars` 截断 |
+| `task wait <task_id> [--timeout 30m]` | 轮询普通任务直到终态，返回与 `task result` 同构的 payload（附加 `ok: true`）；超时返回 `wait_timeout`，group 返回 `invalid_argument` |
+| `task logs <task_id> [--turn <turn_no>] [--tail <n>]` | 读取指定 turn（默认最新）的 `events.jsonl`、`stderr.log`、`result.md` 最后 `n` 行并脱敏；`--tail` 默认 100 且必须为正整数 |
 | `task continue <task_id> --prompt-file <file> [--timeout <duration>]` | 在同一任务/会话上续聊；需要 agent 支持 `resume` 且有合法 session id |
+| `task retry <task_id> --prompt-file <file> [--timeout <duration>]` | 仅 `failed` / `timeout` 普通任务可重试；复用任务/worktree 追加新 turn、清空会话并以新会话执行，`retry_count + 1` |
 | `task cancel <task_id>` | 取消 queued/running 任务 |
 | `task integrate <group_id> [--continue\|--reset]` | 集成 group；`--continue` 仅用于 `needs_integration`，`--reset` 重建现场 |
 | `task cleanup <task_id>` | 立即清理任务 worktree/snapshot 或 group integration worktree，不删除分支（没有 `--apply`） |
@@ -209,6 +205,14 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 | `advisor list [--task <task_id>]` | 列出决策记录 |
 | `advisor check --provider <provider_id>` | 检查 provider 配置/响应，返回 `ok`/`checks`/`error` 等字段；`config.toml` 早期失败为 error envelope |
 | `advisor export --out <file> [--since YYYY-MM-DD]` | 导出决策 JSONL（不含 prompt 正文与密钥） |
+
+### 优先级调度与任务观测
+
+- **排队优先级**：只影响 `queued` 候选的 claim 顺序，不抢占已经 `running` 的任务。候选按 `priority` 为 `high` > `normal` > `low`（未知值按 `normal`），同优先级按 `tasks.created_at ASC, tasks.id ASC, task_turns.turn_no ASC`（FIFO）。并发上限沿用 `limits.global`、`limits.default_agent_concurrency` 与 `limits.<agent_id>`；`running` 任务计入占用。调度会按每个候选自身的 agent 检查并发并跳过当前不可行的候选，因此某个满载 agent 的高优先级任务不会阻塞其他 agent 的可行任务。
+- **状态与心跳**：worker 等待子进程期间每约 5 秒刷新 `tasks.updated_at` 作为运行心跳。`task status` 的 `elapsed_sec` 在最新 turn 有 `started_at` 时计算运行时长（运行中到当前时间，已结束到 `finished_at`，缺省为当前时间，均不小于 0；无 `started_at` 为 `None`）；`heartbeat_at` 取 `tasks.updated_at`；`heartbeat_age_sec` 仅在 `status == 'running'` 时返回当前时间减 `heartbeat_at` 的整数秒。时间戳均为 UTC `...Z` 格式。
+- **`task wait`**：约每 0.5 秒通过 `task_status` 轮询（包含死 worker 回收），到达 `done` / `failed` / `cancelled` / `timeout` 后返回 `task result` 同构 payload；默认超时 `30m`，支持纯数字秒与 `s/m/h/d`。超时返回 `wait_timeout`，`data` 含 `task_id`、最后 `status` 与 `timeout_sec`。
+- **`task logs`**：仅普通任务；省略 `--turn` 时取最新 turn，没有 turn 或 turn 不存在返回 `not_found`。文件缺失按空字符串处理；输出字段包含 `events`、`stderr`、`result`、对应 `*_truncated` 布尔值，以及 `task_id`、`turn_id`、`turn_no`、`status`、`run_dir`。
+- **`task retry` 与 `task continue`**：`retry` 用于失败/超时后重新开始，会清空 `agent_session_id` 并用新会话执行，不要求 agent 支持 `resume`；`continue` 在同一会话上续聊。两者都保留原分支、worktree、历史 turns 与 runs；只读隔离被破坏（`readonly_violation`）、worktree 已清理（`worktree_cleaned`）或父 group 已关闭（`group_closed`）时拒绝。
 
 ## 安全、边界与限制
 
@@ -232,9 +236,10 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 | `adapter_error` / `adapter_api_incompatible` | 未知 kind、插件加载/实例化失败、`ADAPTER_CLASS`/`kind` 非法，或 `ADAPTER_API_VERSION` 不匹配 |
 | `agent_disabled` / `unsupported_permission` / `unsupported_resume` | agent 被禁用、不支持所请求权限或续聊 |
 | `session_missing` / `invalid_session_id` | 任务无可用 session id，或 session id 不符合格式约束 |
-| `folder_write_forbidden` / `readonly_violation` / `worktree_cleaned` | folder 项目只允许只读任务；只读隔离被破坏；worktree 已清理无法续聊 |
-| `cannot_cleanup` / `cleanup_failed` / `cannot_cancel` / `already_running` | 任务仍在运行/group 正在集成；清理失败；任务无法取消；重复运行 |
-| `group_busy` / `group_closed` | group 锁冲突；group 已关闭，不能继续添加或续聊 |
+| `folder_write_forbidden` / `readonly_violation` / `worktree_cleaned` | folder 项目只允许只读任务；只读隔离被破坏；worktree 已清理无法续聊或重试 |
+| `cannot_cleanup` / `cleanup_failed` / `cannot_cancel` / `already_running` | 任务仍在运行/group 正在集成；清理失败；任务无法取消；重复运行或重试运行中任务 |
+| `wait_timeout` / `task_not_retryable` / `project_in_use` | `task wait` 超时；任务状态不可重试（`done`/`cancelled`）；项目仍被任务引用不能删除 |
+| `group_busy` / `group_closed` | group 锁冲突；group 已关闭，不能继续添加、续聊或重试 |
 | `no_children` / `children_not_done` / `integration_*` | group 无子任务或子任务未全部完成；集成进行中、需解决、不可续、已过期或失败 |
 | `unsafe_command_argument` / `worker_spawn_failed` / `advisor_failed` | `.cmd` 参数不安全；worker 启动/注册失败；Advisor 阶段失败 |
 | `internal_error` | 未预期的内部异常（已脱敏） |
@@ -246,10 +251,10 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 - 提交前快速门禁：`pwsh -NoProfile -File scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E`
 - 全量门禁：`pwsh -NoProfile -File scripts/check.ps1`（`compileall` + unittest + `e2e/run_e2e.py`，期望输出 `GATE PASSED`）
 - 构建发布包：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist`
-  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.1.0`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
-  - 输出：`dist\orch-v0.1.0-win64.zip`（顶层目录 `orch-v0.1.0\`）与 `dist\SHA256SUMS`（格式 `<lowercase sha256>  orch-v0.1.0-win64.zip`）
+  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.2.0`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
+  - 输出：`dist\orch-v0.2.0-win64.zip`（顶层目录 `orch-v0.2.0\`）与 `dist\SHA256SUMS`（格式 `<lowercase sha256>  orch-v0.2.0-win64.zip`）
   - 仅按显式白名单复制，排除 `.git`、`dist`、`orch-data`、`secrets`、`.ssh`、`state.db`、`runs`、`worktrees`、缓存、`.env*` 与 key/token 文件，并对 staging 的相对路径与文件内容做私有路径/敏感内容扫描。
-- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.1.0-win64.zip`
+- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.0-win64.zip`
   - 参数：`-Package`（ZIP 路径，也支持已解压目录）、`-KeepTemp`（保留临时目录）
   - ZIP 模式要求文件名严格匹配 `orch-v<ver>-win64.zip`（否则直接失败），并校验 `<ver>` 与包内 `orch/__init__.py` 的 `__version__` 一致；目录模式直接从包内 `orch/__init__.py` 推导版本。随后断言 `orch --version` 输出 `orch <ver>`，再验证默认 home 下的 doctor/state.db、默认仅 mock、包内 E2E、`task prune`、临时 generic fake CLI 与本地插件
   - 验证期间切换到安装根目录运行（确保 `-m orch` 导入被验证包自身）并设置 `PYTHONDONTWRITEBYTECODE=1`；结束时恢复原工作目录与环境变量并清理临时目录，最终检查包目录无 `__pycache__`/`*.pyc`；清理失败会打印 WARNING 并返回非零

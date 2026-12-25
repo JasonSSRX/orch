@@ -60,7 +60,7 @@ class PortabilityTest(unittest.TestCase):
             encoding="utf-8", errors="replace", timeout=60, env=env,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "orch 0.1.0")
+        self.assertEqual(proc.stdout.strip(), "orch 0.2.0")
 
     def test_launcher_handles_orch_python_with_spaces(self):
         with temp_dir() as tmp:
@@ -76,7 +76,7 @@ class PortabilityTest(unittest.TestCase):
                 encoding="utf-8", errors="replace", timeout=60, env=env,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(proc.stdout.strip(), "orch 0.1.0")
+            self.assertEqual(proc.stdout.strip(), "orch 0.2.0")
 
     def test_launcher_fails_cleanly_without_python(self):
         with temp_dir() as tmp:

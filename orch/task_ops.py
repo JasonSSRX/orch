@@ -2,6 +2,7 @@ import os
 import shutil
 import stat
 from contextlib import contextmanager, nullcontext
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import db, folder_ops
@@ -137,9 +138,41 @@ def _turn_summary(turn):
     }
 
 
+def _parse_utc(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _elapsed_sec(status, turn, now_dt):
+    if not turn or not turn.get("started_at"):
+        return None
+    started = _parse_utc(turn.get("started_at"))
+    if started is None:
+        return None
+    if status == "running":
+        ended = now_dt
+    else:
+        ended = _parse_utc(turn.get("finished_at")) or now_dt
+    return max(0, int((ended - started).total_seconds()))
+
+
 def task_status(conn, cfg, home, task_id):
     reconcile_dead_workers(conn)
     task = get_task(conn, task_id)
+    turn = latest_turn(conn, task_id)
+    now_dt = datetime.now(timezone.utc)
     payload = dict(task)
     payload["change_scope"] = parse_json_list(task["change_scope"])
     payload["conflict_files"] = parse_json_list(task["conflict_files"])
@@ -147,7 +180,15 @@ def task_status(conn, cfg, home, task_id):
         task["worker_pid"] and process_alive_token(task["worker_pid"], task.get("worker_token"))
     )
     payload["children"] = list_children(conn, task_id) if task["kind"] == "group" else []
-    payload["latest_turn"] = _turn_summary(latest_turn(conn, task_id))
+    payload["latest_turn"] = _turn_summary(turn)
+    payload["elapsed_sec"] = _elapsed_sec(task["status"], turn, now_dt)
+    payload["heartbeat_at"] = task["updated_at"]
+    heartbeat_age_sec = None
+    if task["status"] == "running":
+        heartbeat_at = _parse_utc(task["updated_at"])
+        if heartbeat_at is not None:
+            heartbeat_age_sec = max(0, int((now_dt - heartbeat_at).total_seconds()))
+    payload["heartbeat_age_sec"] = heartbeat_age_sec
     return payload
 
 

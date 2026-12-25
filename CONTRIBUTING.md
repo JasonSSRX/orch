@@ -34,7 +34,7 @@ pwsh -NoProfile -File scripts/check.ps1
 
 ```powershell
 pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist
-pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.1.0-win64.zip
+pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.0-win64.zip
 ```
 
 - 不要修改 `scripts/check.ps1` 来放宽门禁。

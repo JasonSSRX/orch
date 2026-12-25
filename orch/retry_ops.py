@@ -2,6 +2,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from . import db, tasks
+from .config import load_agent
 from .errors import OrchError
 from .group_lock import acquire_group_lock
 from .process import terminate_worker
@@ -41,6 +42,7 @@ def retry_task(conn, cfg, home, args):
     if task["kind"] != "task":
         raise OrchError("invalid_argument", "only normal tasks can be retried")
     _check_retryable(task)
+    load_agent(task["agent_id"], home)
     parent_id = task["parent_task_id"]
     lock = (
         acquire_group_lock(home, parent_id, new_id("lock"))

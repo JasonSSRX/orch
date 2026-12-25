@@ -13,7 +13,7 @@ orch 通过适配器（adapter）调用编码 agent。当前支持三层适配�
 ## 配置与命令发现
 
 - 默认 `ORCH_HOME`：`ORCH_HOME` 环境变量 → `%LOCALAPPDATA%\orch-data`（`LOCALAPPDATA` 存在时）→ `~/.orch-data`。
-- 首次运行只自动生成 `agents/mock.toml`；`examples/agents/` 目前只有 `codex.toml` 与 `generic.toml` 两个示例。`codex` 与 `generic` 可从该目录复制到 `ORCH_HOME/agents/<id>.toml`；`trae` / `opencode` / `dsh` 是内置 `kind`，没有示例文件，需由用户按字段手工创建 `ORCH_HOME/agents/<id>.toml`（至少包含 `id`、`kind`、`command`、`enabled`、`capabilities`，可选 `env_allowlist`；`dsh` 可用 `permission_map`）。已有 `agents/*.toml` 不覆盖、不迁移。
+- 首次运行只自动生成 `agents/mock.toml`；`examples/agents/` 目前有 `codex.toml`、`generic.toml` 与 `claude.toml` 三个示例。`codex`、`generic` 与 `claude`（generic 示例）可从该目录复制到 `ORCH_HOME/agents/<id>.toml`；`trae` / `opencode` / `dsh` 是内置 `kind`，没有示例文件，需由用户按字段手工创建 `ORCH_HOME/agents/<id>.toml`（至少包含 `id`、`kind`、`command`、`enabled`、`capabilities`，可选 `env_allowlist`；`dsh` 可用 `permission_map`）。已有 `agents/*.toml` 不覆盖、不迁移。
 - 命令发现（读取配置后解析，不写回配置文件）：
   1. 环境变量 `ORCH_<ID>_CMD`（id 大写，`-`/`.` 转 `_`），再看 `ORCH_<KIND>_CMD`；非空时替换 `command` 的可执行部分（list 替换第 0 项并保留其余参数；str 整体替换）。
   2. 无环境变量覆盖时，若 `command` 第 0 项是裸命令名（不含 `/`、`\`），用 `shutil.which()` 解析为完整路径；解析不到保留原名，不会变成 `config_invalid`。后续由 generic `probe`、或内置/generic 的 `task submit` 预检报 `command_not_found`（本地插件不走该预检）。
@@ -147,6 +147,28 @@ ADAPTER_CLASS = MyCliAdapter
    ```
 
    `examples/agents/codex.toml` 中 `env_allowlist` 只列变量名（含 `DEEPSEEK_API_KEY`、`OPENAI_API_KEY` 与代理/证书变量），不写任何值。
+
+## Claude Code generic 示例
+
+`examples/agents/claude.toml` 提供 Claude Code CLI 的 `generic` 适配器示例，不涉及新 `kind` 或新字段：
+
+1. 复制为 `ORCH_HOME/agents/claude.toml`（文件名与 `id = "claude"` 一致）：
+
+   ```powershell
+   Copy-Item examples\agents\claude.toml "$orchHome\agents\claude.toml"
+   ```
+
+   其中 `$orchHome` 的解析方式与上面 codex 示例相同（`ORCH_HOME` → `%LOCALAPPDATA%\orch-data` → `~/.orch-data`）。
+2. 关键字段：`kind = "generic"`、`command = "claude"`、`prompt_mode = "stdin"`、`output_mode = "json"`、`session_id_json = "session_id"`、`final_message_json = "result"`、`probe_args = ["--version"]`；`capabilities = ["exec_json", "resume", "read_only", "workspace_write", "full_access"]`。
+3. 参数：
+   - `args_new = ["-p", "--output-format", "json", "--permission-mode", "{permission}"]`
+   - `args_resume = ["-p", "--output-format", "json", "--permission-mode", "{permission}", "--resume", "{session_id}"]`
+4. 权限映射：`read-only = "plan"`、`workspace-write = "acceptEdits"`、`full-access = "bypassPermissions"`。`full-access` 对应 `bypassPermissions`，会跳过权限确认，风险高，请仅在可信环境中使用。
+5. `env_allowlist` 只列变量名：`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN` 与代理/证书变量，不写任何值。
+6. 已知限制与验证：
+   - orch 不捆绑 Claude Code CLI 与凭据，需用户自行安装并登录/配置 Claude Code CLI。
+   - `claude` 不在 `PATH` 时，设置 `ORCH_CLAUDE_CMD` 为完整可执行路径，或修改配置中的 `command`；不会改写配置文件。
+   - 示例仅通过静态加载与参数展开测试，未调用真实 `claude` CLI；不同 Claude Code 版本的参数与 JSON 输出字段可能变化，接入后请先运行 `bin\orch.cmd agent probe claude --json`，再用真实小任务（`task submit` + `task wait` / `task result`，以及 `task continue` 验证续聊）确认行为。
 
 ## 验证步骤
 

@@ -2,6 +2,18 @@
 
 本项目的所有重要变更都记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.2.1] - 2026-12-25
+
+### Fixed
+
+- `task retry` 在获取 group lock 与创建新 turn 前预检 agent 配置：配置缺失返回 `not_found`，配置损坏返回 `config_invalid`，且不改变任务状态、不产生新 turn 或 run 目录。
+- `project update` 的 `--setup-cmd`、`--verify-cmd`、`--default-agent` 统一先 `strip()`：纯空白等价于清空（写入 `None`），非空值保存 trim 后的结果。
+
+### Added
+
+- `examples/agents/claude.toml`：Claude Code CLI 的 `generic` 适配器示例（`json` 输出、`resume` 与权限映射）。
+- `.github/workflows/release.yml`：推送 `v*` tag 时自动校验版本、运行全量门禁、构建并干净安装验证发布包，然后创建或更新 GitHub Release 附件（`orch-v<ver>-win64.zip` + `SHA256SUMS`）。
+
 ## [0.2.0] - 2026-12-25
 
 ### Added

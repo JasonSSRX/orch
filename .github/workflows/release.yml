@@ -1,0 +1,78 @@
+name: Release
+
+# 推送 v* tag 时自动构建、验证并发布 GitHub Release。
+# tag 必须与 orch/__init__.py 的 __version__ 一致（例如 0.2.1 对应 v0.2.1）。
+# 无需额外 secrets：使用内置 GITHUB_TOKEN（contents: write）。
+# 重复运行是幂等的：已有 Release 时用 --clobber 覆盖上传附件。
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check tag matches version
+        id: meta
+        shell: pwsh
+        run: |
+          $init = Get-Content -Raw -LiteralPath 'orch\__init__.py'
+          $match = [System.Text.RegularExpressions.Regex]::Match(
+            $init,
+            '__version__\s*=\s*["'']([^"'']+)["'']'
+          )
+          if (-not $match.Success) { throw 'Could not read __version__ from orch/__init__.py' }
+          $version = $match.Groups[1].Value.Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) { throw 'Empty __version__ in orch/__init__.py' }
+          $expectedTag = "v$version"
+          if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+            throw "Tag '$env:GITHUB_REF_NAME' does not match orch/__init__.py version '$version' (expected '$expectedTag')"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "package=dist\orch-v$version-win64.zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Full project gate
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/check.ps1
+
+      - name: Build release package
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/build_release.ps1 -Version "${{ steps.meta.outputs.version }}" -OutDir dist
+
+      - name: Verify clean install
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/verify_install.ps1 -Package "dist\orch-v${{ steps.meta.outputs.version }}-win64.zip"
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ErrorActionPreference = "Stop"
+          $version = "${{ steps.meta.outputs.version }}"
+          $package = "${{ steps.meta.outputs.package }}"
+          $sums = "dist\SHA256SUMS"
+
+          & gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY *> $null
+          $viewExit = $LASTEXITCODE
+          if ($viewExit -eq 0) {
+            & gh release upload $env:GITHUB_REF_NAME $package $sums --clobber --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+          } else {
+            & gh release create $env:GITHUB_REF_NAME $package $sums --repo $env:GITHUB_REPOSITORY --title "orch $env:GITHUB_REF_NAME" --generate-notes
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          }

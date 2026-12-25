@@ -8,6 +8,35 @@ from orch.util import run_git
 
 
 class ProjectUpdateTest(unittest.TestCase):
+    def test_update_whitespace_values_trim_and_clear(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            project = create_project(home, tmp_path, "pws", "git")
+            trimmed, proc = orch_json(home, [
+                "project", "update", project["id"],
+                "--setup-cmd", "  echo setup  ",
+                "--verify-cmd", "  echo verify  ",
+                "--default-agent", "  mock  ",
+            ])
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(trimmed["project"]["setup_cmd"], "echo setup")
+            self.assertEqual(trimmed["project"]["verify_cmd"], "echo verify")
+            self.assertEqual(trimmed["project"]["default_agent"], "mock")
+            self.assertEqual(trimmed["default_agent"], "mock")
+
+            cleared, proc = orch_json(home, [
+                "project", "update", project["id"],
+                "--setup-cmd", "   ",
+                "--verify-cmd", "   ",
+                "--default-agent", "   ",
+            ])
+            self.assertEqual(proc.returncode, 0)
+            self.assertIsNone(cleared["project"]["setup_cmd"])
+            self.assertIsNone(cleared["project"]["verify_cmd"])
+            self.assertIsNone(cleared["project"]["default_agent"])
+            self.assertIsNone(cleared["default_agent"])
+
     def test_update_fields_redaction_and_validations(self):
         with temp_dir() as tmp:
             tmp_path = Path(tmp)

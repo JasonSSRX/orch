@@ -60,7 +60,7 @@ class PortabilityTest(unittest.TestCase):
             encoding="utf-8", errors="replace", timeout=60, env=env,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "orch 0.2.0")
+        self.assertEqual(proc.stdout.strip(), "orch 0.2.1")
 
     def test_launcher_handles_orch_python_with_spaces(self):
         with temp_dir() as tmp:
@@ -76,7 +76,7 @@ class PortabilityTest(unittest.TestCase):
                 encoding="utf-8", errors="replace", timeout=60, env=env,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(proc.stdout.strip(), "orch 0.2.0")
+            self.assertEqual(proc.stdout.strip(), "orch 0.2.1")
 
     def test_launcher_fails_cleanly_without_python(self):
         with temp_dir() as tmp:
@@ -165,6 +165,97 @@ class PortabilityTest(unittest.TestCase):
             )
             tokens = cmd_tokens(full["argv"]) if isinstance(full["argv"], str) else full["argv"]
             self.assertIn("danger-full-access", tokens)
+
+    def test_claude_generic_example_loads_with_expected_fields(self):
+        example = ROOT / "examples" / "agents" / "claude.toml"
+        text = example.read_text(encoding="utf-8")
+        self.assertNotIn("E:\\", text)
+        self.assertNotIn("E:/", text)
+        raw = tomllib.loads(text)
+        self.assertEqual(raw["id"], "claude")
+        self.assertEqual(raw["kind"], "generic")
+        self.assertEqual(raw["command"], "claude")
+        self.assertTrue(raw["enabled"])
+        self.assertEqual(
+            raw["capabilities"],
+            ["exec_json", "resume", "read_only", "workspace_write", "full_access"],
+        )
+        self.assertEqual(raw["prompt_mode"], "stdin")
+        self.assertEqual(
+            raw["args_new"],
+            ["-p", "--output-format", "json", "--permission-mode", "{permission}"],
+        )
+        self.assertEqual(
+            raw["args_resume"],
+            [
+                "-p", "--output-format", "json", "--permission-mode", "{permission}",
+                "--resume", "{session_id}",
+            ],
+        )
+        self.assertEqual(raw["probe_args"], ["--version"])
+        self.assertEqual(raw["output_mode"], "json")
+        self.assertEqual(raw["session_id_json"], "session_id")
+        self.assertEqual(raw["final_message_json"], "result")
+        self.assertEqual(
+            raw["env_allowlist"],
+            [
+                "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "HTTP_PROXY",
+                "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE",
+                "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+            ],
+        )
+        self.assertEqual(
+            raw["permission_map"],
+            {
+                "read-only": "plan",
+                "workspace-write": "acceptEdits",
+                "full-access": "bypassPermissions",
+            },
+        )
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            (home / "agents").mkdir(parents=True)
+            dst = home / "agents" / "claude.toml"
+            dst.write_text(text, encoding="utf-8")
+            with mock.patch.dict(os.environ, {"PATH": ""}):
+                os.environ.pop("ORCH_CLAUDE_CMD", None)
+                loaded = load_agent("claude", home)
+            self.assertEqual(loaded["kind"], "generic")
+            self.assertEqual(loaded["args_new"], raw["args_new"])
+            self.assertEqual(loaded["args_resume"], raw["args_resume"])
+            self.assertEqual(loaded["permission_map"], raw["permission_map"])
+            self.assertEqual(loaded["output_mode"], "json")
+            self.assertEqual(loaded["session_id_json"], "session_id")
+            self.assertEqual(loaded["final_message_json"], "result")
+            adapter = create_adapter(loaded, home=home)
+            task = {"id": "t", "permission": "workspace-write", "agent_session_id": None}
+            cwd = str(tmp_path)
+            spec = adapter.build_exec(task, {"turn_no": 1}, "PROMPT", cwd, resume=False)
+            self.assertEqual(spec["stdin"], "PROMPT")
+            self.assertEqual(
+                spec["argv"],
+                [
+                    "claude", "-p", "--output-format", "json",
+                    "--permission-mode", "acceptEdits",
+                ],
+            )
+            resumed = adapter.build_exec(
+                {**task, "agent_session_id": "sess-1"},
+                {"turn_no": 2}, "PROMPT2", cwd, resume=True,
+            )
+            self.assertEqual(resumed["stdin"], "PROMPT2")
+            self.assertEqual(
+                resumed["argv"],
+                [
+                    "claude", "-p", "--output-format", "json",
+                    "--permission-mode", "acceptEdits", "--resume", "sess-1",
+                ],
+            )
+            full = adapter.build_exec(
+                {**task, "permission": "full-access"}, {"turn_no": 1}, "P", cwd,
+            )
+            self.assertIn("bypassPermissions", full["argv"])
 
     def test_codex_example_probe_via_env_override(self):
         with temp_dir() as tmp:

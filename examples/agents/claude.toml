@@ -1,0 +1,60 @@
+# orch 示例：Claude Code CLI 的 generic 适配器（kind = "generic"）。
+#
+# orch 不捆绑 Claude Code CLI 与凭据；请自行安装 Claude Code CLI，并完成登录/配置。
+# 使用方法：把本文件复制为 ORCH_HOME/agents/claude.toml
+# （默认 ORCH_HOME 为 %LOCALAPPDATA%\orch-data，可用环境变量 ORCH_HOME 覆盖）。
+# 若 claude 不在 PATH 中，可设置环境变量 ORCH_CLAUDE_CMD 为 claude 可执行文件完整路径，
+# 或直接把下面的 command 改成完整路径。
+# 接入后先用 `orch agent probe claude --json` 检查可用性，再用真实小任务验证输出解析与续聊。
+# 注意：full-access 对应 Claude Code 的 bypassPermissions，风险高，请仅在可信环境中使用。
+
+id = "claude"
+kind = "generic"
+command = "claude"
+enabled = true
+capabilities = ["exec_json", "resume", "read_only", "workspace_write", "full_access"]
+
+# prompt 只通过 stdin 传入，不进入 argv。
+prompt_mode = "stdin"
+
+# 首轮执行参数；{permission} 会替换为 permission_map 中对应的值。
+args_new = ["-p", "--output-format", "json", "--permission-mode", "{permission}"]
+
+# 续聊参数；{session_id} 替换为上次提取到的会话 id。
+args_resume = [
+  "-p",
+  "--output-format",
+  "json",
+  "--permission-mode",
+  "{permission}",
+  "--resume",
+  "{session_id}",
+]
+
+# 可用性探测参数。
+probe_args = ["--version"]
+
+# Claude Code 的 --output-format json 输出整段 JSON：session_id 与最终回答 result。
+output_mode = "json"
+session_id_json = "session_id"
+final_message_json = "result"
+
+# 子进程只继承最小环境 + 这里列出的变量名（只写变量名，不写值）。
+env_allowlist = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "ALL_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+]
+
+# 权限映射：read-only 只读规划；workspace-write 允许编辑；full-access 跳过权限确认（风险高）。
+# 注意：TOML 表必须放在文件末尾，之后的键都会属于 permission_map。
+[permission_map]
+read-only = "plan"
+workspace-write = "acceptEdits"
+full-access = "bypassPermissions"

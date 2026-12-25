@@ -176,15 +176,18 @@ def update_project(conn, home, args):
             raise OrchError("invalid_argument", f"base ref not found: {ref}")
         updates["base_ref"] = ref
     if setup_cmd_opt is not None:
-        updates["setup_cmd"] = redact(setup_cmd_opt) if setup_cmd_opt != "" else None
+        setup_cmd = setup_cmd_opt.strip()
+        updates["setup_cmd"] = redact(setup_cmd) if setup_cmd else None
     if verify_cmd_opt is not None:
-        updates["verify_cmd"] = redact(verify_cmd_opt) if verify_cmd_opt != "" else None
+        verify_cmd = verify_cmd_opt.strip()
+        updates["verify_cmd"] = redact(verify_cmd) if verify_cmd else None
     if default_agent_opt is not None:
-        if default_agent_opt == "":
+        default_agent = default_agent_opt.strip()
+        if not default_agent:
             updates["default_agent"] = None
         else:
-            load_agent(default_agent_opt, home)
-            updates["default_agent"] = default_agent_opt
+            load_agent(default_agent, home)
+            updates["default_agent"] = default_agent
     assignments = ", ".join(f"{column} = ?" for column in updates)
     conn.execute(
         f"UPDATE projects SET {assignments} WHERE id = ?",

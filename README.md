@@ -2,7 +2,7 @@
 
 orch 是一个面向 Windows 的本地多智能体控制层（local multi-agent control layer）：统一登记本地项目，以异步任务方式调度已有编码 agent，在独立 worktree 或目录快照中执行任务，并保留任务产物、diff、续聊、并行 group 集成结果与 Advisor 决策记录。orch 不替代 agent，也不接管 agent 的安装、登录与全局配置；它只通过命令行参数和子进程环境调用你已配置好的 agent。
 
-当前版本为 **v0.2.0**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
+当前版本为 **v0.2.1**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
 
 ## 核心能力
 
@@ -41,13 +41,13 @@ bin\orch.cmd doctor
 
 ### 方式二：发布 ZIP 解压即用
 
-发布包为 `orch-v0.2.0-win64.zip`，压缩包内顶层目录为 `orch-v0.2.0\`。可先用同目录的 `SHA256SUMS` 校验：
+发布包为 `orch-v0.2.1-win64.zip`，压缩包内顶层目录为 `orch-v0.2.1\`。可先用同目录的 `SHA256SUMS` 校验：
 
 ```powershell
-Get-FileHash .\orch-v0.2.0-win64.zip -Algorithm SHA256
+Get-FileHash .\orch-v0.2.1-win64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS
-Expand-Archive .\orch-v0.2.0-win64.zip -DestinationPath C:\tools\orch
-C:\tools\orch\orch-v0.2.0\bin\orch.cmd --version
+Expand-Archive .\orch-v0.2.1-win64.zip -DestinationPath C:\tools\orch
+C:\tools\orch\orch-v0.2.1\bin\orch.cmd --version
 ```
 
 ## 数据目录与示例配置
@@ -64,7 +64,7 @@ C:\tools\orch\orch-v0.2.0\bin\orch.cmd --version
 - `state.db`
 - `agents\mock.toml`
 
-只自动生成 `mock`；已有 `agents\*.toml` 不会被覆盖或迁移。`examples\agents\` 目前只有 `codex.toml` 与 `generic.toml` 两个示例；`trae` / `opencode` / `dsh` 没有示例文件，需按内置适配器字段手工创建 `ORCH_HOME\agents\<id>.toml`。
+只自动生成 `mock`；已有 `agents\*.toml` 不会被覆盖或迁移。`examples\agents\` 目前有 `codex.toml`、`generic.toml` 与 `claude.toml` 三个示例；`trae` / `opencode` / `dsh` 没有示例文件，需按内置适配器字段手工创建 `ORCH_HOME\agents\<id>.toml`。
 
 复制示例配置（PowerShell）：
 
@@ -133,7 +133,7 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 
 ### 内置适配器与 codex 示例
 
-内置 `kind`：`codex`、`trae`、`opencode`、`dsh`、`mock`。首次运行只生成 `mock`；`examples\agents\` 目前只有 `codex.toml` 与 `generic.toml` 两个示例：
+内置 `kind`：`codex`、`trae`、`opencode`、`dsh`、`mock`。首次运行只生成 `mock`；`examples\agents\` 目前有 `codex.toml`、`generic.toml` 与 `claude.toml` 三个示例：
 
 - **codex**：复制 `examples\agents\codex.toml` 到 `$orchHome\agents\codex.toml`。示例支持 `read_only` / `workspace_write` / `full_access` 与 `resume`；`env_allowlist` 只列变量名，不写值。若 `codex` 不在 `PATH`，设置 `ORCH_CODEX_CMD` 为完整可执行路径，或修改配置中的 `command`。
 - **trae**：无示例文件，需手工创建 `$orchHome\agents\trae.toml`（至少包含 `id`、`kind = "trae"`、`command = "traecli"`、`enabled`、`capabilities`；`capabilities` 含 `exec_json`、`read_only`、`workspace_write`，workspace-write 续聊需 `resume`）。支持只读与 workspace-write 及 workspace-write 续聊；只读续聊返回 `unsupported_resume`；可设置 `ephemeral = true` 让 CLI 追加 `--ephemeral`（未设置时不追加）。
@@ -152,6 +152,16 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 - `args_new` / `args_resume` 支持 `{cwd}`、`{permission}`、`{session_id}` 占位符；`permission_map` 必须与权限能力一一对应。
 - `output_mode` 支持 `jsonl`、`json`、`text`；可用 `session_id_json` / `session_id_regex` / `final_message_json` 提取结果。
 - 完整字段、占位符、session 规则与错误码见 [`docs/ADAPTERS.md`](docs/ADAPTERS.md)。
+
+### Claude Code generic 示例
+
+`examples\agents\claude.toml` 是面向 Claude Code CLI 的 `generic` 示例（`id = "claude"`、`kind = "generic"`、`command = "claude"`）：
+
+- 复制 `examples\agents\claude.toml` 到 `$orchHome\agents\claude.toml`。orch 不捆绑 Claude Code CLI 与凭据，请自行安装并登录/配置 Claude Code CLI。
+- 若 `claude` 不在 `PATH`，设置 `ORCH_CLAUDE_CMD` 为完整可执行路径，或修改配置中的 `command`。
+- 权限映射：`read-only` → `plan`、`workspace-write` → `acceptEdits`、`full-access` → `bypassPermissions`。`full-access` 对应 `bypassPermissions`，风险高，请仅在可信环境中使用。
+- 输出模式为 `json`（`session_id_json = "session_id"`、`final_message_json = "result"`），支持 `resume`；`env_allowlist` 只列变量名（含 `ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN` 与代理/证书变量），不写任何值。
+- 接入后先用 `bin\orch.cmd agent probe claude --json` 检查可用性，再用真实小任务（`task submit` + `task wait` / `task result`）验证；示例仅通过静态加载测试，不保证与你本机 Claude Code CLI 版本的行为完全一致。
 
 ### 本地插件适配器
 
@@ -174,18 +184,18 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
   - `agent probe --json`：进入探测后返回 `available`、`version`、`error`、`command`、`capabilities` 与可选 `hint`；不可用时退出码 1、`available: false`，payload 仍为 `ok: true` 并带具体 `error`/`hint`。agent 不存在、配置非法或插件加载失败等前置错误才返回 error envelope（`ok: false` + `error`）。
   - `agent smoke --json`：进入执行后返回 `agent_id`、`ok`、`exit_code`、`timed_out`、`final_message`、`session_id`、`duration_ms`、`artifacts_dir`；`ok` 仅在退出码 0、未超时且最终消息非空时为 `true`，否则 `ok: false`、退出码 1（仍返回该 payload，不是 error envelope）。agent 不存在、被禁用、权限不支持或配置/加载错误等前置失败才返回 error envelope。
   - `advisor check --json`：返回 `ok`、`provider`、`checks`、`error`、`model_version`；provider 配置缺失/无效、命令或模型卡检查失败、响应 schema 校验失败时 `ok: false`、退出码 1，仍返回 `checks`/`error` 字段（不是 error envelope）；`config.toml` 非法等早期失败仍返回 error envelope。
-- `--version` 直接输出纯文本 `orch 0.2.0`，不使用 `--json` 响应契约。
+- `--version` 直接输出纯文本 `orch 0.2.1`，不使用 `--json` 响应契约。
 
 | 命令 | 常用参数 / 说明 |
 | --- | --- |
-| `--version` | 纯文本输出 `orch 0.2.0`（不支持 `--json`） |
+| `--version` | 纯文本输出 `orch 0.2.1`（不支持 `--json`） |
 | `doctor` | 配置加载成功后检查 Python、home 可写、SQLite、Git、配置与 agent 配置；核心项失败时 `ok: false` 且退出非零；`config.toml` 非法或早期失败返回 error envelope（无 `checks`） |
 | `agent list` | 列出已发现 agent（`source`: `builtin` / `generic` / `plugin` / `unknown`） |
 | `agent probe <agent_id>` | 探测 agent 可用性；不可用时退出非零、`available: false`、`ok: true` 并返回 `error` 与 `hint`；前置错误为 error envelope |
 | `agent smoke <agent_id>` | 用 read-only 最小 prompt 冒烟，不创建项目/任务记录；返回 `ok`/`exit_code` 等字段；前置加载/权限错误为 error envelope |
 | `project add --path <dir> --kind git\|folder [--name] [--base-ref] [--setup-cmd] [--verify-cmd] [--default-agent]` | 登记已有项目；git 路径必须是仓库顶层目录 |
 | `project create --parent <abs-dir> --name <name> --kind git\|folder [--setup-cmd] [--verify-cmd] [--default-agent]` | 在存在的绝对父目录下创建项目并登记 |
-| `project update <project_id> [--name NAME] [--base-ref REF] [--setup-cmd CMD] [--verify-cmd CMD] [--default-agent AGENT]` | 至少提供一个选项；`--base-ref` 仅 git 项目且 ref 必须存在；`--setup-cmd` / `--verify-cmd` / `--default-agent` 传空字符串表示清空为 `None` |
+| `project update <project_id> [--name NAME] [--base-ref REF] [--setup-cmd CMD] [--verify-cmd CMD] [--default-agent AGENT]` | 至少提供一个选项；`--base-ref` 仅 git 项目且 ref 必须存在；`--setup-cmd` / `--verify-cmd` / `--default-agent` 先 `strip()`，为空或纯空白表示清空为 `None`，非空保存 trim 后的值 |
 | `project remove <project_id>` | 仅当项目没有任何任务（含 group/子任务）引用时删除项目记录；否则返回 `project_in_use`，不删除任务历史 |
 | `project list` | 列出项目 |
 | `task group --project <proj_id> --title <title> [--base-ref <ref>]` | 创建并行 group |
@@ -196,7 +206,7 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 | `task wait <task_id> [--timeout 30m]` | 轮询普通任务直到终态，返回与 `task result` 同构的 payload（附加 `ok: true`）；超时返回 `wait_timeout`，group 返回 `invalid_argument` |
 | `task logs <task_id> [--turn <turn_no>] [--tail <n>]` | 读取指定 turn（默认最新）的 `events.jsonl`、`stderr.log`、`result.md` 最后 `n` 行并脱敏；`--tail` 默认 100 且必须为正整数 |
 | `task continue <task_id> --prompt-file <file> [--timeout <duration>]` | 在同一任务/会话上续聊；需要 agent 支持 `resume` 且有合法 session id |
-| `task retry <task_id> --prompt-file <file> [--timeout <duration>]` | 仅 `failed` / `timeout` 普通任务可重试；复用任务/worktree 追加新 turn、清空会话并以新会话执行，`retry_count + 1` |
+| `task retry <task_id> --prompt-file <file> [--timeout <duration>]` | 仅 `failed` / `timeout` 普通任务可重试；重试前预检 agent 配置（缺失 `not_found` / 损坏 `config_invalid`，不改变任务状态、不创建新 turn）；复用任务/worktree 追加新 turn、清空会话并以新会话执行，`retry_count + 1` |
 | `task cancel <task_id>` | 取消 queued/running 任务 |
 | `task integrate <group_id> [--continue\|--reset]` | 集成 group；`--continue` 仅用于 `needs_integration`，`--reset` 重建现场 |
 | `task cleanup <task_id>` | 立即清理任务 worktree/snapshot 或 group integration worktree，不删除分支（没有 `--apply`） |
@@ -251,14 +261,15 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 - 提交前快速门禁：`pwsh -NoProfile -File scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E`
 - 全量门禁：`pwsh -NoProfile -File scripts/check.ps1`（`compileall` + unittest + `e2e/run_e2e.py`，期望输出 `GATE PASSED`）
 - 构建发布包：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist`
-  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.2.0`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
-  - 输出：`dist\orch-v0.2.0-win64.zip`（顶层目录 `orch-v0.2.0\`）与 `dist\SHA256SUMS`（格式 `<lowercase sha256>  orch-v0.2.0-win64.zip`）
+  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.2.1`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
+  - 输出：`dist\orch-v0.2.1-win64.zip`（顶层目录 `orch-v0.2.1\`）与 `dist\SHA256SUMS`（格式 `<lowercase sha256>  orch-v0.2.1-win64.zip`）
   - 仅按显式白名单复制，排除 `.git`、`dist`、`orch-data`、`secrets`、`.ssh`、`state.db`、`runs`、`worktrees`、缓存、`.env*` 与 key/token 文件，并对 staging 的相对路径与文件内容做私有路径/敏感内容扫描。
-- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.0-win64.zip`
+- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.1-win64.zip`
   - 参数：`-Package`（ZIP 路径，也支持已解压目录）、`-KeepTemp`（保留临时目录）
   - ZIP 模式要求文件名严格匹配 `orch-v<ver>-win64.zip`（否则直接失败），并校验 `<ver>` 与包内 `orch/__init__.py` 的 `__version__` 一致；目录模式直接从包内 `orch/__init__.py` 推导版本。随后断言 `orch --version` 输出 `orch <ver>`，再验证默认 home 下的 doctor/state.db、默认仅 mock、包内 E2E、`task prune`、临时 generic fake CLI 与本地插件
   - 验证期间切换到安装根目录运行（确保 `-m orch` 导入被验证包自身）并设置 `PYTHONDONTWRITEBYTECODE=1`；结束时恢复原工作目录与环境变量并清理临时目录，最终检查包目录无 `__pycache__`/`*.pyc`；清理失败会打印 WARNING 并返回非零
 - CI：`.github/workflows/ci.yml` 在 `windows-latest` 上用 Python 3.11 / 3.12 / 3.13 矩阵运行全量 `scripts/check.ps1`；Python 3.12 额外执行构建与干净安装验证，验证步骤从 `orch/__init__.py` 读取版本构造 `dist\orch-v<ver>-win64.zip` 并断言产物存在。
+- Tag 自动发布：`.github/workflows/release.yml` 在推送 `v*` tag 时运行（`windows-latest` + Python 3.12）：校验 tag 与 `orch/__init__.py` 的 `__version__` 一致，执行 `scripts/check.ps1`，构建 `orch-v<ver>-win64.zip`，运行 `scripts/verify_install.ps1`，然后创建或更新 GitHub Release 附件（`orch-v<ver>-win64.zip` + `SHA256SUMS`）。无需额外 secrets，重复运行会幂等覆盖附件。
 
 测试使用临时 `ORCH_HOME`、临时 `LOCALAPPDATA` 与临时 git 仓库，不触碰真实项目、真实用户目录或真实凭据。
 

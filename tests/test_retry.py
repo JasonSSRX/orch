@@ -10,6 +10,7 @@ from helpers import (
 )
 from orch import db
 from orch.config import load_config
+from orch.errors import OrchError
 from orch.retry_ops import retry_task
 
 
@@ -24,6 +25,117 @@ def _wait_running(home, task_id, timeout=15):
 
 
 class RetryTest(unittest.TestCase):
+    def _write_mockx_agent(self, home):
+        write_file(
+            Path(home) / "agents" / "mockx.toml",
+            'id = "mockx"\nkind = "mock"\nenabled = true\nbuiltin = true\n'
+            'capabilities = ["exec_json", "resume", "read_only", "workspace_write"]\n'
+            "env_allowlist = []\n",
+        )
+
+    def _failed_mockx_task(self, tmp_path, name="pretryprecheck"):
+        home = tmp_path / "home"
+        project = create_project(home, tmp_path, name, "git")
+        self._write_mockx_agent(home)
+        p1 = write_file(
+            tmp_path / "p1.md",
+            "MOCK_WRITE x.txt x\nMOCK_EXIT 1\nMOCK_FINAL PRECHECK_FAIL\n",
+        )
+        resp, _ = submit(home, project["id"], "precheck task", p1, agent="mockx")
+        tid = resp["task_id"]
+        failed = wait_task(home, tid)
+        self.assertEqual(failed["status"], "failed")
+        return home, project, tid
+
+    def _snapshot_task_state(self, home, tid):
+        row = query_rows(home, "SELECT * FROM tasks WHERE id = ?", (tid,))[0]
+        turns = query_rows(
+            home, "SELECT COUNT(*) AS c FROM task_turns WHERE task_id = ?", (tid,),
+        )[0]["c"]
+        runs_dir = Path(home) / "runs" / tid
+        run_dirs = sorted(p.name for p in runs_dir.iterdir()) if runs_dir.is_dir() else []
+        worktrees_dir = Path(home) / "worktrees"
+        worktrees = sorted(p.name for p in worktrees_dir.iterdir()) if worktrees_dir.is_dir() else []
+        return row, turns, run_dirs, worktrees
+
+    def _assert_retry_precheck_failure(self, home, tid, before, prompt_file, code):
+        data, proc = orch_json(
+            home, ["task", "retry", tid, "--prompt-file", str(prompt_file)],
+            expect_ok=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["error"]["code"], code)
+        before_row, before_turns, before_runs, before_worktrees = before
+        after_row, after_turns, after_runs, after_worktrees = self._snapshot_task_state(
+            home, tid,
+        )
+        self.assertEqual(after_row["status"], "failed")
+        self.assertEqual(after_row["status"], before_row["status"])
+        self.assertEqual(after_row["error_code"], before_row["error_code"])
+        self.assertEqual(after_row["turn_count"], before_row["turn_count"])
+        self.assertEqual(after_row["retry_count"], before_row["retry_count"])
+        self.assertEqual(after_row["active_turn_id"], before_row["active_turn_id"])
+        self.assertEqual(after_row["updated_at"], before_row["updated_at"])
+        self.assertEqual(after_row["worktree_path"], before_row["worktree_path"])
+        self.assertEqual(after_turns, before_turns)
+        self.assertEqual(after_runs, before_runs)
+        self.assertEqual(after_worktrees, before_worktrees)
+
+    def test_retry_precheck_missing_agent_config(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home, _project, tid = self._failed_mockx_task(tmp_path)
+            before = self._snapshot_task_state(home, tid)
+            self.assertEqual(before[1], 1)
+            self.assertEqual(before[2], ["turn_1"])
+            (home / "agents" / "mockx.toml").unlink()
+            p2 = write_file(tmp_path / "p2.md", "MOCK_FINAL RETRY\n")
+            self._assert_retry_precheck_failure(home, tid, before, p2, "not_found")
+
+    def test_retry_precheck_corrupt_agent_config(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home, _project, tid = self._failed_mockx_task(tmp_path, "pretrycorrupt")
+            before = self._snapshot_task_state(home, tid)
+            self.assertEqual(before[1], 1)
+            self.assertEqual(before[2], ["turn_1"])
+            write_file(home / "agents" / "mockx.toml", 'id = "mockx"\nkind = [\n')
+            p2 = write_file(tmp_path / "c2.md", "MOCK_FINAL RETRY\n")
+            self._assert_retry_precheck_failure(home, tid, before, p2, "config_invalid")
+
+    def test_retry_precheck_failure_does_not_acquire_group_lock(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            project = create_project(home, tmp_path, "pretrylock", "git")
+            self._write_mockx_agent(home)
+            group, _ = orch_json(
+                home, ["task", "group", "--project", project["id"], "--title", "g"],
+            )
+            gid = group["group_id"]
+            p1 = write_file(tmp_path / "g1.md", "MOCK_EXIT 1\nMOCK_FINAL GF\n")
+            resp, _ = submit(
+                home, project["id"], "group child", p1, agent="mockx",
+                extra=["--parent-task", gid],
+            )
+            tid = resp["task_id"]
+            self.assertEqual(wait_task(home, tid)["status"], "failed")
+            (home / "agents" / "mockx.toml").unlink()
+            p2 = write_file(tmp_path / "g2.md", "MOCK_FINAL GR\n")
+            conn = db.connect(home)
+            try:
+                cfg = load_config(home)
+                args = SimpleNamespace(task_id=tid, prompt_file=str(p2), timeout=None)
+                with mock.patch("orch.retry_ops.acquire_group_lock") as acquire:
+                    with self.assertRaises(OrchError) as raised:
+                        retry_task(conn, cfg, home, args)
+                self.assertEqual(raised.exception.code, "not_found")
+                acquire.assert_not_called()
+            finally:
+                conn.close()
+            self.assertFalse((home / "locks" / f"group_{gid}.lock").exists())
+
     def test_retry_creates_new_turn_and_clears_session_and_error_state(self):
         with temp_dir() as tmp:
             tmp_path = Path(tmp)

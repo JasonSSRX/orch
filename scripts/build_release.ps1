@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.2.0",
+    [string]$Version = "0.2.1",
     [string]$OutDir = "",
     [switch]$NoHash
 )
@@ -102,9 +102,11 @@ try {
         "pyproject.toml", "project_guard.json", "VISION.md", "AGENTS.md", ".gitignore",
         "bin\orch.cmd", "orch\__init__.py", "docs\ADAPTERS.md",
         "examples\agents\codex.toml", "examples\agents\generic.toml",
+        "examples\agents\claude.toml",
         "e2e\run_e2e.py", "scripts\check.ps1", "scripts\build_release.ps1",
         "scripts\verify_install.ps1", ".githooks\pre-commit",
-        ".github\workflows\ci.yml", "tests\test_portability.py"
+        ".github\workflows\ci.yml", ".github\workflows\release.yml",
+        "tests\test_portability.py"
     )
 
     $script:BlockedSegments = @(

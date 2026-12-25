@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.2.1",
+    [string]$Version = "0.2.2",
     [string]$OutDir = "",
     [switch]$NoHash
 )
@@ -90,23 +90,26 @@ try {
     $sumsPath = Join-Path $outDirPath "SHA256SUMS"
 
     $dirWhitelist = @(
-        "bin", "orch", "tests", "e2e", "scripts", "docs", "examples",
+        "bin", "orch", "tests", "e2e", "scripts", "docs", "examples", "prompts",
         ".githooks", ".github"
     )
     $fileWhitelist = @(
         "LICENSE", "README.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md",
-        "pyproject.toml", "project_guard.json", "VISION.md", "AGENTS.md", ".gitignore"
+        "pyproject.toml", "project_guard.json", "VISION.md", "AGENTS.md", ".gitignore",
+        "CLAUDE.md"
     )
     $requiredFiles = @(
         "LICENSE", "README.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md",
         "pyproject.toml", "project_guard.json", "VISION.md", "AGENTS.md", ".gitignore",
+        "CLAUDE.md",
         "bin\orch.cmd", "orch\__init__.py", "docs\ADAPTERS.md",
+        "docs\MAIN_AGENT.md", "prompts\mainagent-bootstrap.md",
         "examples\agents\codex.toml", "examples\agents\generic.toml",
         "examples\agents\claude.toml",
         "e2e\run_e2e.py", "scripts\check.ps1", "scripts\build_release.ps1",
         "scripts\verify_install.ps1", ".githooks\pre-commit",
         ".github\workflows\ci.yml", ".github\workflows\release.yml",
-        "tests\test_portability.py"
+        "tests\test_portability.py", "tests\test_repo_guards.py"
     )
 
     $script:BlockedSegments = @(

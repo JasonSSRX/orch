@@ -1,7 +1,7 @@
 name: Release
 
 # 推送 v* tag 时自动构建、验证并发布 GitHub Release。
-# tag 必须与 orch/__init__.py 的 __version__ 一致（例如 0.2.1 对应 v0.2.1）。
+# tag 必须与 orch/__init__.py 的 __version__ 一致（例如 0.2.2 对应 v0.2.2）。
 # 无需额外 secrets：使用内置 GITHUB_TOKEN（contents: write）。
 # 重复运行是幂等的：已有 Release 时用 --clobber 覆盖上传附件。
 
@@ -9,6 +9,10 @@ on:
   push:
     tags:
       - "v*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -19,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -36,7 +42,12 @@ jobs:
           )
           if (-not $match.Success) { throw 'Could not read __version__ from orch/__init__.py' }
           $version = $match.Groups[1].Value.Trim()
-          if ([string]::IsNullOrWhiteSpace($version)) { throw 'Empty __version__ in orch/__init__.py' }
+          if (
+            [string]::IsNullOrWhiteSpace($version) -or
+            $version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$'
+          ) {
+            throw "Invalid __version__ in orch/__init__.py: '$version'"
+          }
           $expectedTag = "v$version"
           if ($env:GITHUB_REF_NAME -ne $expectedTag) {
             throw "Tag '$env:GITHUB_REF_NAME' does not match orch/__init__.py version '$version' (expected '$expectedTag')"
@@ -50,26 +61,41 @@ jobs:
 
       - name: Build release package
         shell: pwsh
-        run: pwsh -NoProfile -File scripts/build_release.ps1 -Version "${{ steps.meta.outputs.version }}" -OutDir dist
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: pwsh -NoProfile -File scripts/build_release.ps1 -Version $env:VERSION -OutDir dist
 
       - name: Verify clean install
         shell: pwsh
-        run: pwsh -NoProfile -File scripts/verify_install.ps1 -Package "dist\orch-v${{ steps.meta.outputs.version }}-win64.zip"
+        env:
+          PACKAGE: ${{ steps.meta.outputs.package }}
+        run: pwsh -NoProfile -File scripts/verify_install.ps1 -Package $env:PACKAGE
 
       - name: Publish GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          PACKAGE: ${{ steps.meta.outputs.package }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
           $ErrorActionPreference = "Stop"
-          $version = "${{ steps.meta.outputs.version }}"
-          $package = "${{ steps.meta.outputs.package }}"
+          $version = $env:VERSION
+          $package = $env:PACKAGE
           $sums = "dist\SHA256SUMS"
 
-          & gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY *> $null
+          $ErrorActionPreference = "Continue"
+          $viewOutput = (& gh release view $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY 2>&1 | Out-String)
           $viewExit = $LASTEXITCODE
+          $ErrorActionPreference = "Stop"
           if ($viewExit -eq 0) {
+            $releaseExists = $true
+          } elseif ($viewOutput -match 'release not found|not found|HTTP 404') {
+            $releaseExists = $false
+          } else {
+            throw "gh release view failed with exit code $viewExit`: $viewOutput"
+          }
+          if ($releaseExists) {
             & gh release upload $env:GITHUB_REF_NAME $package $sums --clobber --repo $env:GITHUB_REPOSITORY
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
           } else {

@@ -7,6 +7,7 @@
 - 做 Windows 优先的本地多智能体控制层：统一登记项目，以异步任务方式调度已有编码 agent，保留任务产物、diff、续聊、并行 group 集成结果与 Advisor 决策记录。
 - 为已有编码 agent 提供隔离的本地执行环境：git 独立 worktree、folder 只读快照、只读 fail-closed 校验、清理与 retention。
 - 提供可配置、可扩展且边界清晰的接入层：内置适配器、`generic` 配置型适配器与受版本约束的本地插件适配器。
+- 提供对 MainAgent 友好的规则入口（README 推荐豆包工作、`AGENTS.md` 精简规则、`docs/MAIN_AGENT.md` 完整手册、`prompts/mainagent-bootstrap.md` 可粘贴启用）。
 - 保持解压即用、仅标准库运行、数据与用户现有 agent 配置隔离。
 
 ## 非目标
@@ -27,6 +28,7 @@
 - 未经批准，不做与当前任务无关的重构，不修改禁止路径或冻结文件。
 - 任何功能、CLI 命令/参数、配置项、错误码、权限/隔离/清理/保留边界或禁止行为变化，必须同步更新 `README.md` 及受影响的 `VISION.md`、`AGENTS.md`、`CONTRIBUTING.md`、`SECURITY.md`、`docs/ADAPTERS.md`、`CHANGELOG.md`；未同步文档不算完成。
 - 发布包只按显式白名单构建，必须排除运行数据、缓存、密钥与私有路径，并能通过干净安装验证。
+- 仓库关键产品边界必须由 `tests/test_repo_guards.py` 与 CI 自动检查；核心层不得绑定具体内置 agent 名称或直接导入具体适配器模块。
 
 ## 验收北极星
 

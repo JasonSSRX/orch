@@ -4,7 +4,6 @@ import re
 import sys
 from pathlib import Path
 
-from ..config import orch_home
 from ..errors import OrchError
 from ..security import redact
 from .base import ADAPTER_API_VERSION, AgentAdapter
@@ -32,6 +31,7 @@ def _plugin_path(kind, home=None):
     if not PLUGIN_KIND_RE.fullmatch(kind):
         return None
     if home is None or (isinstance(home, str) and not home.strip()):
+        from ..config import orch_home
         base = orch_home()
     else:
         base = Path(home)

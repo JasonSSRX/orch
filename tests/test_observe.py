@@ -86,14 +86,15 @@ class TaskStatusObserveTest(unittest.TestCase):
             tmp_path = Path(tmp)
             home = tmp_path / "home"
             project = create_project(home, tmp_path, "pbeat", "git")
-            prompt = write_file(tmp_path / "beat.md", "MOCK_SLEEP 8\nMOCK_FINAL BEAT\n")
+            prompt = write_file(tmp_path / "beat.md", "MOCK_SLEEP 12\nMOCK_FINAL BEAT\n")
             resp, _ = submit(home, project["id"], "heartbeat task", prompt)
             tid = resp["task_id"]
-            deadline = time.time() + 10
+            deadline = time.time() + 15
             running = None
             while time.time() < deadline:
                 status, _ = orch_json(home, ["task", "status", tid])
-                if status["status"] == "running":
+                # agent_pid 与启动时 updated_at 在同一次 SQL 更新中写入
+                if status["status"] == "running" and status.get("agent_pid"):
                     running = status
                     break
                 time.sleep(0.1)
@@ -102,7 +103,7 @@ class TaskStatusObserveTest(unittest.TestCase):
             self.assertIsInstance(running["heartbeat_age_sec"], int)
             self.assertGreaterEqual(running["elapsed_sec"], 0)
             refreshed = None
-            deadline = time.time() + 10
+            deadline = time.time() + 15
             while time.time() < deadline:
                 status, _ = orch_json(home, ["task", "status", tid])
                 if status["heartbeat_at"] != initial_updated:
@@ -113,7 +114,7 @@ class TaskStatusObserveTest(unittest.TestCase):
             self.assertGreaterEqual(refreshed["elapsed_sec"], 5)
             self.assertIsInstance(refreshed["heartbeat_age_sec"], int)
             self.assertLess(refreshed["heartbeat_age_sec"], 5)
-            self.assertEqual(wait_task(home, tid, timeout=30)["status"], "done")
+            self.assertEqual(wait_task(home, tid, timeout=40)["status"], "done")
 
 
 class TaskWaitTest(unittest.TestCase):

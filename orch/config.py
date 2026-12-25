@@ -4,6 +4,12 @@ import shutil
 import tomllib
 from pathlib import Path
 
+from .adapters import (
+    BUILTIN_AGENT_ORDER,
+    default_initial_agent,
+    default_limits,
+    validate_agent_config,
+)
 from .errors import OrchError
 
 MIN_PYTHON = (3, 11)
@@ -19,15 +25,7 @@ def _default_home():
 DEFAULT_HOME = _default_home()
 
 DEFAULT_CONFIG = {
-    "limits": {
-        "global": 3,
-        "default_agent_concurrency": 1,
-        "codex": 3,
-        "trae": 1,
-        "opencode": 1,
-        "dsh": 1,
-        "mock": 3,
-    },
+    "limits": default_limits(),
     "timeouts": {
         "task_sec": 1800,
         "setup_sec": 600,
@@ -54,69 +52,8 @@ DEFAULT_CONFIG = {
     },
 }
 
-AGENT_ORDER = ["codex", "trae", "opencode", "dsh", "mock"]
-COMMON_ENV_ALLOWLIST = [
-    "DEEPSEEK_API_KEY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
-    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
-]
-PROXY_ENV_ALLOWLIST = [
-    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
-    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
-]
-
-AGENT_DEFAULTS = {
-    "codex": {
-        "id": "codex",
-        "kind": "codex",
-        "command": "codex",
-        "enabled": True,
-        "capabilities": ["exec_json", "resume", "read_only", "workspace_write", "full_access"],
-        "env_allowlist": list(COMMON_ENV_ALLOWLIST),
-    },
-    "trae": {
-        "id": "trae",
-        "kind": "trae",
-        "command": "traecli",
-        "enabled": True,
-        "capabilities": ["exec_json", "resume", "read_only", "workspace_write"],
-        "env_allowlist": list(PROXY_ENV_ALLOWLIST),
-        "ephemeral": True,
-    },
-    "opencode": {
-        "id": "opencode",
-        "kind": "opencode",
-        "command": "opencode",
-        "enabled": True,
-        "capabilities": ["exec_json", "resume", "read_only", "workspace_write"],
-        "env_allowlist": list(COMMON_ENV_ALLOWLIST),
-    },
-    "dsh": {
-        "id": "dsh",
-        "kind": "dsh",
-        "command": "dsh",
-        "enabled": True,
-        "capabilities": ["exec_json", "resume", "read_only", "workspace_write"],
-        "env_allowlist": list(COMMON_ENV_ALLOWLIST),
-        "permission_map": {"read-only": "read-only", "workspace-write": "workspace-write"},
-    },
-    "mock": {
-        "id": "mock",
-        "kind": "mock",
-        "builtin": True,
-        "enabled": True,
-        "capabilities": ["exec_json", "resume", "read_only", "workspace_write"],
-        "env_allowlist": [],
-    },
-}
-
 CONFIG_TEMPLATE = """[limits]
-global = 3
-default_agent_concurrency = 1
-codex = 3
-trae = 1
-opencode = 1
-dsh = 1
-mock = 3
+{limits}
 
 [timeouts]
 task_sec = 1800
@@ -145,7 +82,9 @@ preview_chars = 6000
 keep_days = 14
 keep_latest = 10
 auto_prune = true
-"""
+""".format(limits="\n".join(
+    f"{key} = {value}" for key, value in default_limits().items()
+))
 
 
 def _toml_str(value):
@@ -209,9 +148,12 @@ def ensure_home():
     if not config_path.exists():
         config_path.write_text(CONFIG_TEMPLATE, encoding="utf-8", newline="\n")
     agents_dir = home / "agents"
-    mock_path = agents_dir / "mock.toml"
-    if not mock_path.exists():
-        mock_path.write_text(agent_template(AGENT_DEFAULTS["mock"]), encoding="utf-8", newline="\n")
+    initial_agent = default_initial_agent()
+    initial_agent_path = agents_dir / f"{initial_agent['id']}.toml"
+    if not initial_agent_path.exists():
+        initial_agent_path.write_text(
+            agent_template(initial_agent), encoding="utf-8", newline="\n",
+        )
     from . import db
     db.init_db(home)
     return home
@@ -359,9 +301,7 @@ def _read_agent_file(path):
     data["id"] = agent_id
     data["enabled"] = enabled
     data["capabilities"] = list(capabilities)
-    if kind == "generic":
-        from .adapters.generic import validate_generic_config
-        validate_generic_config(data)
+    validate_agent_config(kind, data)
     data["_path"] = str(path)
     return data
 
@@ -425,7 +365,7 @@ def resolve_agent_command(data):
 
 def _order_agents(loaded):
     ordered = {}
-    for agent_id in AGENT_ORDER:
+    for agent_id in BUILTIN_AGENT_ORDER:
         if agent_id in loaded:
             ordered[agent_id] = loaded[agent_id]
     for agent_id in sorted(loaded):

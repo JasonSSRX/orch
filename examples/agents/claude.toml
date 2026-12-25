@@ -40,9 +40,14 @@ session_id_json = "session_id"
 final_message_json = "result"
 
 # 子进程只继承最小环境 + 这里列出的变量名（只写变量名，不写值）。
+# 使用自定义网关或 OAuth 登录时，可按需追加相应变量名（例如 ANTHROPIC_BASE_URL、
+# CLAUDE_CODE_OAUTH_TOKEN、CLAUDE_CONFIG_DIR），不要把值写进本文件。
 env_allowlist = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CLAUDE_CONFIG_DIR",
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "NO_PROXY",

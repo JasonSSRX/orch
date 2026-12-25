@@ -1,6 +1,8 @@
 import ctypes
+import contextlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -17,8 +19,23 @@ if str(ROOT) not in sys.path:
 TERMINAL = {"done", "failed", "cancelled", "timeout"}
 
 
+@contextlib.contextmanager
 def temp_dir(prefix="orchtest_"):
-    return tempfile.TemporaryDirectory(prefix=prefix)
+    path = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield path
+    finally:
+        for attempt in range(10):
+            try:
+                shutil.rmtree(path)
+                break
+            except FileNotFoundError:
+                break
+            except OSError:
+                if attempt == 9:
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    time.sleep(0.1)
 
 
 def make_env(home, extra=None, drop_secret=True):

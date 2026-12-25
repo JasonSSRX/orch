@@ -60,7 +60,7 @@ class PortabilityTest(unittest.TestCase):
             encoding="utf-8", errors="replace", timeout=60, env=env,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "orch 0.2.1")
+        self.assertEqual(proc.stdout.strip(), "orch 0.2.2")
 
     def test_launcher_handles_orch_python_with_spaces(self):
         with temp_dir() as tmp:
@@ -76,7 +76,7 @@ class PortabilityTest(unittest.TestCase):
                 encoding="utf-8", errors="replace", timeout=60, env=env,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(proc.stdout.strip(), "orch 0.2.1")
+            self.assertEqual(proc.stdout.strip(), "orch 0.2.2")
 
     def test_launcher_fails_cleanly_without_python(self):
         with temp_dir() as tmp:
@@ -199,7 +199,8 @@ class PortabilityTest(unittest.TestCase):
         self.assertEqual(
             raw["env_allowlist"],
             [
-                "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "HTTP_PROXY",
+                "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "HTTP_PROXY",
                 "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE",
                 "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
             ],
@@ -220,6 +221,7 @@ class PortabilityTest(unittest.TestCase):
             dst.write_text(text, encoding="utf-8")
             with mock.patch.dict(os.environ, {"PATH": ""}):
                 os.environ.pop("ORCH_CLAUDE_CMD", None)
+                os.environ.pop("ORCH_GENERIC_CMD", None)
                 loaded = load_agent("claude", home)
             self.assertEqual(loaded["kind"], "generic")
             self.assertEqual(loaded["args_new"], raw["args_new"])

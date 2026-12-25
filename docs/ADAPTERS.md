@@ -1,6 +1,6 @@
 # orch 适配器指南
 
-相关文档：`README.md`（安装与 CLI 速查）、`CONTRIBUTING.md`（开发与提交约定）、`SECURITY.md`（密钥与插件安全边界）。
+相关文档：`README.md`（安装与 CLI 速查）、`docs/MAIN_AGENT.md`（MainAgent 完整手册）、`CONTRIBUTING.md`（开发与提交约定）、`SECURITY.md`（密钥与插件安全边界）。
 
 orch 通过适配器（adapter）调用编码 agent。当前支持三层适配器，优先级从高到低：
 
@@ -164,7 +164,7 @@ ADAPTER_CLASS = MyCliAdapter
    - `args_new = ["-p", "--output-format", "json", "--permission-mode", "{permission}"]`
    - `args_resume = ["-p", "--output-format", "json", "--permission-mode", "{permission}", "--resume", "{session_id}"]`
 4. 权限映射：`read-only = "plan"`、`workspace-write = "acceptEdits"`、`full-access = "bypassPermissions"`。`full-access` 对应 `bypassPermissions`，会跳过权限确认，风险高，请仅在可信环境中使用。
-5. `env_allowlist` 只列变量名：`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN` 与代理/证书变量，不写任何值。
+5. `env_allowlist` 只列变量名：`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_BASE_URL`、`CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_CONFIG_DIR` 与代理/证书变量，不写任何值。使用自定义网关或 OAuth 登录时，可按需追加相应变量名。
 6. 已知限制与验证：
    - orch 不捆绑 Claude Code CLI 与凭据，需用户自行安装并登录/配置 Claude Code CLI。
    - `claude` 不在 `PATH` 时，设置 `ORCH_CLAUDE_CMD` 为完整可执行路径，或修改配置中的 `command`；不会改写配置文件。

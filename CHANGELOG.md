@@ -2,6 +2,26 @@
 
 本项目的所有重要变更都记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.2.2] - 2026-12-25
+
+### Added
+
+- MainAgent 入口文档：README 推荐语与启用说明、`AGENTS.md` MainAgent 精简规则、`docs/MAIN_AGENT.md` 完整手册、`prompts/mainagent-bootstrap.md` 可粘贴规则、`CLAUDE.md` 指针。
+- `tests/test_repo_guards.py` 仓库守卫：核心层不绑定具体内置 agent、禁止自动 push、版本一致、文档相对链接/锚点、本地路径引用、发布白名单同步与 `CLAUDE.md` 指针边界。
+
+### Changed
+
+- 核心配置层不再硬编码具体内置 agent：默认 limits、显示顺序、初始默认 agent 配置与 generic 校验分发下沉到 `orch/adapters/` 元数据与门面，外部行为不变。
+- `examples/agents/claude.toml` 的 `env_allowlist` 增加 `ANTHROPIC_BASE_URL`、`CLAUDE_CODE_OAUTH_TOKEN`、`CLAUDE_CONFIG_DIR`（只写变量名），用于自定义网关/OAuth 配置。
+- `.github/workflows/release.yml` 加固：checkout 不持久化凭据、release 并发组、版本字符校验、步骤间通过 env 传值、`gh release view` 区分明确“release not found”与其他错误。
+- 版本升至 `0.2.2`，发布白名单与必含文件同步纳入 MainAgent 文档、prompt 与仓库守卫测试。
+
+### Fixed
+
+- CI 心跳测试竞态：等任务进入 running 且 `agent_pid` 非空（与启动时 `updated_at` 同一次写入）后再捕获初始心跳，保留心跳刷新与 `elapsed_sec >= 5` 断言。
+- 测试临时目录清理在 Windows/CI 上因文件句柄短暂占用抛出 `PermissionError` 的抖动：重试后 ignore_errors 兜底。
+- Claude 测试清理 `ORCH_GENERIC_CMD` 宿主环境变量，避免宿主环境影响。
+
 ## [0.2.1] - 2026-12-25
 
 ### Fixed

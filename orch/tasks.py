@@ -4,7 +4,9 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from . import db, folder_ops
-from .adapters import adapter_source, create_adapter
+from .adapters import (
+    adapter_source, create_adapter, source_needs_command_preflight,
+)
 from .config import load_agent
 from .errors import OrchError
 from .git_ops import remove_worktree_and_branch
@@ -91,7 +93,7 @@ def _validate_agent_permission(agent_cfg, permission, home):
 
 
 def _ensure_agent_command(agent_cfg, home):
-    if adapter_source(agent_cfg, home) not in ("builtin", "generic"):
+    if not source_needs_command_preflight(adapter_source(agent_cfg, home)):
         return
     command = agent_cfg.get("command")
     if command is None:

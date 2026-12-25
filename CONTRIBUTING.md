@@ -34,13 +34,14 @@ pwsh -NoProfile -File scripts/check.ps1
 
 ```powershell
 pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist
-pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.1-win64.zip
+pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.2-win64.zip
 ```
 
 - 不要修改 `scripts/check.ps1` 来放宽门禁。
 - 不要删除、跳过或弱化失败测试；不要为了让测试通过而修改断言。
 - `*.py` 单文件不超过 500 行。
 - 不提交 `orch-data/`、`state.db`、`runs/`、`worktrees/`、`dist/`、缓存、日志或 `.env*`。
+- 仓库边界由 `tests/test_repo_guards.py` 自动检查（核心层不绑定具体内置 agent、禁止自动 push、版本/文档/链接/发布白名单等），随 `scripts/check.ps1` 执行。
 
 ## 提交与 PR 约定
 
@@ -49,7 +50,7 @@ pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.1-win64
 - PR 描述请写清：问题/目标、实现要点、明确不做的内容、测试与验证证据、文档同步项。
 - 行为变化必须附带测试或 E2E 证据；发布相关变化附带构建/安装验证结果。
 - CI 在 `windows-latest` 上覆盖 Python 3.11 / 3.12 / 3.13；本地请至少在当前 Python 版本跑通全量 `scripts/check.ps1`。
-- 推送 `v*` tag 时 `.github/workflows/release.yml` 会自动发布：校验 tag 与 `orch/__init__.py` 的 `__version__` 一致（例如 `0.2.1` ↔ `v0.2.1`），运行全量 `scripts/check.ps1`，构建并验证 `orch-v<ver>-win64.zip`，再创建或更新 GitHub Release 附件（`orch-v<ver>-win64.zip` + `SHA256SUMS`）；发布前请确保 tag 与代码版本一致。
+- 推送 `v*` tag 时 `.github/workflows/release.yml` 会自动发布：校验 tag 与 `orch/__init__.py` 的 `__version__` 一致（例如 `0.2.2` ↔ `v0.2.2`），运行全量 `scripts/check.ps1`，构建并验证 `orch-v<ver>-win64.zip`，再创建或更新 GitHub Release 附件（`orch-v<ver>-win64.zip` + `SHA256SUMS`）；发布前请确保 tag 与代码版本一致。
 
 ## 文档同步
 
@@ -59,10 +60,12 @@ pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.1-win64
 - 适配器字段、generic/插件契约或适配器错误码：`docs/ADAPTERS.md`
 - 产品目标、非目标或长期禁区：`VISION.md`
 - 开发流程、门禁或协作规则：`AGENTS.md`、`CONTRIBUTING.md`
+- MainAgent 入口/手册/bootstrap/CLAUDE 指针：`README.md`、`AGENTS.md`、`docs/MAIN_AGENT.md`、`prompts/mainagent-bootstrap.md`、`CLAUDE.md`（如有必要）
+- 仓库守卫规则/适配器核心边界：`AGENTS.md`、`CONTRIBUTING.md`、`tests/test_repo_guards.py`
 - 安全支持范围或漏洞报告方式：`SECURITY.md`
 - 用户可见版本变更：`CHANGELOG.md`
 
-未同步文档的改动不能合并。
+`tests/test_repo_guards.py` 会自动检查上述文档同步与仓库边界；未同步文档的改动不能合并。
 
 ## 测试与新增适配器
 

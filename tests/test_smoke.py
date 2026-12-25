@@ -21,7 +21,7 @@ class SmokeTest(unittest.TestCase):
             timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "orch 0.2.1")
+        self.assertEqual(proc.stdout.strip(), "orch 0.2.2")
 
     def test_home_defaults_created_and_not_overwritten(self):
         with temp_dir() as tmp:

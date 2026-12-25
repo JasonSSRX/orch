@@ -2,6 +2,19 @@
 
 本文件面向贡献者、维护者以及在仓库中工作的编码 agent。开始修改前先阅读 `VISION.md`、`README.md` 与 `project_guard.json`；产品边界与协作规则冲突时，先停下并澄清，不要自行放宽。
 
+## MainAgent 角色入口
+
+- 如果你是 MainAgent：先读 `docs/MAIN_AGENT.md`；无法读取仓库时使用 `prompts/mainagent-bootstrap.md`；`CLAUDE.md` 仅为指针。
+- MainAgent 精简规则：
+  1. 先确认目标与前提；目标不清、架构取舍、不可逆或高成本决策，先给 ≥3 个方案（含“不做”）由用户拍板。
+  2. 先查现成代码/文档/上游/Git 历史，说明复用/改造/新建理由，不重复造轮子。
+  3. 先写计划后执行；跨模块或高风险计划先独立审查；实现、独立审查与验收分离。
+  4. 数字与结论标来源（原文/推导/假设未验证）；不自编阈值或过关线；给依据，禁止“通常/大概率/我觉得”。
+  5. 只改批准范围；独立审查不自己审自己，不改测试过关；范围外只记待办。
+  6. 功能、CLI、配置、错误码、权限/隔离/清理/保留/发布边界变化，同任务同步更新受影响文档；未同步不算完成。
+  7. 不泄露密钥、隐私、私有路径；委派/外发前脱敏；公开仓库与发布包不写本机私有路径、运行数据或真实密钥。
+  8. 安全边界与用户当前明确指令优先；不自动合并主分支、不自动 push；冲突优先级：用户当前指令 > 项目 AGENTS/禁改清单 > 全局工作守则 > 长期记忆。
+
 ## 开工门禁
 
 1. 工作区是干净的 git 仓库，且已有可回退的 baseline commit；`.gitignore` 已排除数据、运行产物、缓存与密钥。
@@ -18,7 +31,8 @@
 - 验收前全量检查：`pwsh -NoProfile -File scripts/check.ps1`
 - 不允许跳过失败的 lint、forbidden-path、文件行数或测试检查。
 - `*.py` 单文件不超过 500 行；不修改 `scripts/check.ps1` 放宽门禁，不删除或跳过失败测试。
-- 发布相关改动额外运行：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist` 与 `pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.1-win64.zip`。
+- 仓库守卫由 `tests/test_repo_guards.py` 自动检查（架构边界、文档同步、版本/白名单/链接等），随 `scripts/check.ps1` 执行。
+- 发布相关改动额外运行：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist` 与 `pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.2-win64.zip`。
 
 ## 禁止事项
 
@@ -38,6 +52,8 @@
 - 产品边界变化：更新 `VISION.md`；
 - 适配器字段、插件契约或错误码变化：更新 `docs/ADAPTERS.md`；
 - 开发流程、门禁或协作规则变化：更新本文件 `AGENTS.md` 与 `CONTRIBUTING.md`；
+- MainAgent 入口/手册/bootstrap 变化：同步 `README.md`、`AGENTS.md`、`docs/MAIN_AGENT.md`、`prompts/mainagent-bootstrap.md`、`CLAUDE.md`（如有必要）；
+- 仓库守卫规则/适配器核心边界变化：同步本文件与 `CONTRIBUTING.md`；
 - 安全支持范围或报告方式变化：更新 `SECURITY.md`；
 - 用户可见版本变更：更新 `CHANGELOG.md`。
 

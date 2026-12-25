@@ -17,6 +17,10 @@ class IntegrationTest(unittest.TestCase):
                 home, tmp_path, "pint", "git",
                 extra=["--verify-cmd", "type a.txt && type b.txt"],
             )
+            main_before = run_git(["rev-parse", "main"], cwd=project["path"])
+            head_before = run_git(["rev-parse", "HEAD"], cwd=project["path"])
+            self.assertEqual(main_before.returncode, 0)
+            self.assertEqual(head_before.returncode, 0)
             group, _ = orch_json(
                 home, ["task", "group", "--project", project["id"], "--title", "parallel work"],
             )
@@ -40,6 +44,11 @@ class IntegrationTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertTrue(integ["ok"])
             self.assertEqual(integ["status"], "verified", integ)
+            # 集成只发生在 integration 分支/worktree，不改动项目 main 与当前 HEAD
+            main_after = run_git(["rev-parse", "main"], cwd=project["path"])
+            head_after = run_git(["rev-parse", "HEAD"], cwd=project["path"])
+            self.assertEqual(main_after.stdout.strip(), main_before.stdout.strip())
+            self.assertEqual(head_after.stdout.strip(), head_before.stdout.strip())
             self.assertEqual(integ["verify_status"], "passed")
             self.assertEqual(integ["conflict_files"], [])
             self.assertIsNone(integ["error_code"])

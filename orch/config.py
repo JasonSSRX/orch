@@ -14,6 +14,11 @@ from .errors import OrchError
 from .folder_ops import normalize_exclude_rule
 
 MIN_PYTHON = (3, 11)
+OUTPUT_DEFAULTS = {
+    "capture_bytes": 8 * 1024 * 1024,
+    "log_bytes": 32 * 1024 * 1024,
+    "tool_bytes": 4 * 1024 * 1024,
+}
 
 
 def _default_home():
@@ -45,6 +50,7 @@ DEFAULT_CONFIG = {
         "snapshot_no_gpg_sign": True,
     },
     "folders": {"readonly_mode": "copy", "exclude": []},
+    "output": dict(OUTPUT_DEFAULTS),
     "cli": {"preview_chars": 6000},
     "retention": {
         "keep_days": 14,
@@ -76,6 +82,11 @@ snapshot_no_gpg_sign = true
 [folders]
 readonly_mode = "copy"
 exclude = []
+
+[output]
+capture_bytes = 8388608
+log_bytes = 33554432
+tool_bytes = 4194304
 
 [cli]
 preview_chars = 6000
@@ -236,6 +247,13 @@ def _validate_config(cfg):
     for item in exclude:
         if normalize_exclude_rule(item) is None:
             _config_error("folders.exclude", "items must be non-empty strings")
+    output = cfg.get("output")
+    if not isinstance(output, dict):
+        _config_error("output", "must be a table")
+    for key in ("capture_bytes", "log_bytes", "tool_bytes"):
+        value = output.get(key)
+        if not _is_int(value) or value <= 0:
+            _config_error(f"output.{key}", "must be a positive integer")
     cli = cfg.get("cli")
     if not isinstance(cli, dict):
         _config_error("cli", "must be a table")

@@ -229,6 +229,7 @@ def _run_verify(wt, project, cfg, runs):
     code, stdout, stderr, timed_out = run_process(
         project["verify_cmd"], shell=True, cwd=str(wt), env=verify_env,
         timeout=timeout, text=True,
+        max_output_bytes=(cfg.get("output") or {}).get("tool_bytes"),
     )
     if timed_out:
         write_text(

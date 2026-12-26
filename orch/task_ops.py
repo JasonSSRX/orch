@@ -7,7 +7,7 @@ from . import db, folder_ops
 from .errors import OrchError
 from .group_lock import acquire_group_lock
 from .process import (
-    process_alive_token, terminate_job, terminate_process_token, worker_job_name,
+    process_alive_token, terminate_job, terminate_process_tree_token, worker_job_name,
 )
 from .projects import get_project
 from .security import redact
@@ -98,7 +98,7 @@ def reconcile_dead_workers(conn):
         if job_name and terminate_job(job_name):
             continue
         if task.get("agent_pid") and task.get("agent_token"):
-            terminate_process_token(task["agent_pid"], task["agent_token"])
+            terminate_process_tree_token(task["agent_pid"], task["agent_token"])
         elif task.get("agent_pid"):
             _log_orphan_unverified(conn, turn_id, task["agent_pid"])
     return cleaned
@@ -339,9 +339,9 @@ def cancel_task(conn, cfg, home, task_id):
     job_name = worker_job_name(task["id"], turn_id) if turn_id else None
     if not (job_name and terminate_job(job_name)):
         if task.get("worker_pid") and task.get("worker_token"):
-            terminate_process_token(task["worker_pid"], task["worker_token"])
+            terminate_process_tree_token(task["worker_pid"], task["worker_token"])
         if task.get("agent_pid") and task.get("agent_token"):
-            terminate_process_token(task["agent_pid"], task["agent_token"])
+            terminate_process_tree_token(task["agent_pid"], task["agent_token"])
     return {"task_id": task_id, "status": "cancelled", "cancelled": True, "already_terminal": False}
 
 

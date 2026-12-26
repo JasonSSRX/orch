@@ -17,9 +17,10 @@ from .prompt_ops import (
     turn_run_dir as _turn_run_dir,
 )
 from .readonly_ops import prepare_folder_isolation, prepare_isolation
+from .orphan_ops import cleanup_prepare_failure, clear_prepare_marker, write_prepare_marker
 from .security import redact
 from .util import (
-    cleanup_run_dir, load_json, new_id, now_iso, parse_duration, run_git,
+    cleanup_run_dir, load_json, new_id, now_iso, parse_duration, rmtree_readonly, run_git,
 )
 from .projects import get_project
 
@@ -194,18 +195,28 @@ def submit_task(conn, cfg, home, args):
             for s in (getattr(args, "scope", None) or "").split(",") if s.strip()
         ]
         task_id = new_id("task")
+        write_prepare_marker(home, task_id)
         turn_id = new_id("turn")
         branch = None
         worktree_path = None
         worktree_created = False
         snapshot_created = False
         folder_readonly = project["kind"] == "folder" and permission == "read-only"
-        if project["kind"] == "git":
-            prepared = prepare_isolation(
-                project, cfg, home, task_id, title, permission, base_commit,
-            )
-        else:
-            prepared = prepare_folder_isolation(project, cfg, home, task_id, permission)
+        try:
+            if project["kind"] == "git":
+                prepared = prepare_isolation(
+                    project, cfg, home, task_id, title, permission, base_commit,
+                )
+            else:
+                prepared = prepare_folder_isolation(project, cfg, home, task_id, permission)
+        except Exception as exc:
+            cleanup_errors = cleanup_prepare_failure(home, task_id)
+            if cleanup_errors:
+                detail = "; ".join(cleanup_errors)[:800]
+                if isinstance(exc, OrchError):
+                    raise OrchError(exc.code, f"{exc.message}; cleanup failed: {detail}") from exc
+                raise RuntimeError(f"{exc}; cleanup failed: {detail}") from exc
+            raise
         branch = prepared.get("branch")
         worktree_path = prepared.get("worktree_path")
         worktree_created = bool(prepared.get("worktree_created"))
@@ -269,6 +280,7 @@ def submit_task(conn, cfg, home, args):
                 raise RuntimeError("task row disappeared during registration")
             conn.execute("COMMIT")
         except Exception as exc:
+            clear_prepare_marker(home, task_id)
             try:
                 conn.execute("ROLLBACK")
             except Exception:
@@ -281,7 +293,10 @@ def submit_task(conn, cfg, home, args):
                         folder_ops.remove_snapshot(worktree_path, home=home)
                     except Exception:
                         pass
-                shutil.rmtree(Path(home) / "runs" / task_id, ignore_errors=True)
+                try:
+                    rmtree_readonly(Path(home) / "runs" / task_id)
+                except OSError:
+                    pass
             if worktree_created and project["kind"] == "git":
                 remove_worktree_and_branch(project["path"], worktree_path, branch)
             if stage == "advisor":
@@ -291,6 +306,7 @@ def submit_task(conn, cfg, home, args):
             if isinstance(exc, OrchError):
                 raise
             raise OrchError("worker_spawn_failed", _exc_summary(exc)) from exc
+        clear_prepare_marker(home, task_id)
         task = get_task(conn, task_id)
         return {
             "task_id": task_id,
@@ -417,7 +433,7 @@ def _continue_locked(conn, cfg, home, args, task):
         cur = conn.execute(
             "UPDATE tasks SET status = 'queued', error_code = NULL, exit_code = NULL, duration_ms = NULL,"
             " worker_pid = NULL, worker_token = NULL, agent_pid = NULL, agent_token = NULL,"
-            " active_turn_id = ?, prompt_path = ?, turn_count = ?, retry_count = retry_count + 1,"
+            " active_turn_id = ?, prompt_path = ?, turn_count = ?,"
             " timeout_sec = ?, verify_status = NULL, updated_at = ? WHERE id = ?",
             (turn_id, original_prompt_path, turn_no, timeout_sec, now, task["id"]),
         )

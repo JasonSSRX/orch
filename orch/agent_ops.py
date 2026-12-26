@@ -10,12 +10,12 @@ from pathlib import Path
 from . import db
 from .adapters import adapter_source, create_adapter
 from .config import (
-    MIN_PYTHON, env_token, load_agent, load_agents, load_agents_report, load_config,
+    MIN_PYTHON, OUTPUT_DEFAULTS, env_token, load_agent, load_agents, load_agents_report, load_config,
 )
 from .errors import OrchError
 from .process import (
     assign_pid_to_job, close_job_handle, close_process_handles, create_anonymous_job,
-    process_start_token, terminate_job_handle, terminate_process_token,
+    process_start_token, terminate_job_handle, terminate_process_tree_token,
 )
 from .security import agent_env, redact
 from .util import now_iso, run_git, write_text
@@ -103,6 +103,7 @@ def agent_smoke(cfg, home, agent_id, timeout_sec=None):
     error_text = None
     proc = None
     proc_token = None
+    truncated = [False, False]
     job_handle = create_anonymous_job()
 
     def _terminate_proc():
@@ -110,7 +111,7 @@ def agent_smoke(cfg, home, agent_id, timeout_sec=None):
             return
         if job_handle and terminate_job_handle(job_handle):
             return
-        if proc_token and terminate_process_token(proc.pid, proc_token):
+        if proc_token and terminate_process_tree_token(proc.pid, proc_token):
             return
         if proc.poll() is None:
             try:
@@ -147,10 +148,28 @@ def agent_smoke(cfg, home, agent_id, timeout_sec=None):
                 except Exception:
                     pass
 
-        def _read_stream(stream, sink):
+        output_limit = int((cfg.get("output") or {}).get("tool_bytes", OUTPUT_DEFAULTS["tool_bytes"]))
+        truncated = [False, False]
+
+        def _read_stream(stream, sink, index):
             try:
-                for line in stream:
-                    sink.append(line)
+                total = 0
+                while True:
+                    chunk = stream.read(65536)
+                    if not chunk:
+                        break
+                    size = len(chunk.encode("utf-8"))
+                    remaining = output_limit - total
+                    if remaining > 0:
+                        if size <= remaining:
+                            sink.append(chunk)
+                            total += size
+                        else:
+                            sink.append(chunk.encode("utf-8")[:remaining].decode("utf-8", errors="ignore"))
+                            total = output_limit
+                            truncated[index] = True
+                    else:
+                        truncated[index] = True
             except Exception:
                 pass
 
@@ -158,8 +177,8 @@ def agent_smoke(cfg, home, agent_id, timeout_sec=None):
             thread = threading.Thread(target=_write_stdin, daemon=True)
             thread.start()
             threads.append(thread)
-        for stream, sink in ((proc.stdout, stdout_lines), (proc.stderr, stderr_lines)):
-            thread = threading.Thread(target=_read_stream, args=(stream, sink), daemon=True)
+        for index, (stream, sink) in enumerate(((proc.stdout, stdout_lines), (proc.stderr, stderr_lines))):
+            thread = threading.Thread(target=_read_stream, args=(stream, sink, index), daemon=True)
             thread.start()
             threads.append(thread)
 
@@ -191,6 +210,10 @@ def agent_smoke(cfg, home, agent_id, timeout_sec=None):
         close_process_handles(proc)
     stdout_text = "".join(stdout_lines)
     stderr_text = error_text if error_text is not None else "".join(stderr_lines)
+    if truncated[0]:
+        stdout_text += "\n...[output_truncated]\n"
+    if truncated[1]:
+        stderr_text += "\n...[output_truncated]\n"
     if timed_out:
         label = int(timeout) if timeout.is_integer() else timeout
         suffix = f"timeout after {label}s"
@@ -207,13 +230,15 @@ def agent_smoke(cfg, home, agent_id, timeout_sec=None):
     write_text(run_dir / "stderr.log", redact(stderr_text))
     parsed = adapter.parse_stream(safe_lines)
     final_message = redact(parsed.get("final_message") or "")
-    session_id = parsed.get("session_id")
+    from .adapters.base import safe_session_id
+    session_id = safe_session_id(parsed.get("session_id"))
     ok = exit_code == 0 and bool(final_message.strip()) and not timed_out
     write_text(run_dir / "result.md", final_message)
     write_text(run_dir / "meta.json", redact(json.dumps({
         "agent_id": agent_id, "exit_code": exit_code, "duration_ms": duration_ms,
         "session_id": session_id, "ok": ok, "timed_out": timed_out,
         "created_at": now_iso(),
+        "output_truncated": any(truncated),
     }, ensure_ascii=False, indent=2, sort_keys=True)))
     return {
         "agent_id": agent_id,

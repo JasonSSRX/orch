@@ -1,12 +1,12 @@
 import hashlib
 import json
-import shutil
+import os
 from pathlib import Path
 
 from .errors import OrchError
 from .git_ops import split_stat_patch
 from .security import redact
-from .util import run_git, write_text
+from .util import rmtree_readonly, run_git, write_text
 
 
 def write_result_files(home, group_id, result):
@@ -128,7 +128,7 @@ def cleanup_integration_scene(project_path, worktree_paths, branch, git_runner=N
     for raw in worktree_paths or []:
         if not raw:
             continue
-        key = str(Path(raw))
+        key = os.path.normcase(str(Path(raw).resolve()))
         if key not in seen:
             seen.add(key)
             paths.append(Path(raw))
@@ -143,7 +143,7 @@ def cleanup_integration_scene(project_path, worktree_paths, branch, git_runner=N
             warnings.append((remove.stderr or remove.stdout or "").strip()[:300])
         if wt.exists():
             try:
-                shutil.rmtree(wt)
+                rmtree_readonly(wt)
             except OSError as exc:
                 warnings.append(f"rmtree failed: {exc}")
     if paths:
@@ -154,6 +154,19 @@ def cleanup_integration_scene(project_path, worktree_paths, branch, git_runner=N
                 (prune.stderr or prune.stdout or "worktree prune failed").strip()[:500],
             )
     remaining = [str(wt) for wt in paths if wt.exists()]
+    listed = runner(["worktree", "list", "--porcelain"], cwd=project_path, timeout=60)
+    if listed.returncode != 0:
+        raise OrchError(
+            "integration_failed",
+            (listed.stderr or listed.stdout or "git worktree list failed").strip()[:500],
+        )
+    registered = set()
+    for line in (listed.stdout or "").splitlines():
+        if line.startswith("worktree "):
+            registered.add(os.path.normcase(str(Path(line[9:]).resolve())))
+    for wt in paths:
+        if os.path.normcase(str(wt.resolve())) in registered:
+            remaining.append(str(wt))
     if remaining:
         raise OrchError(
             "integration_failed",

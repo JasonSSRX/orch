@@ -2,6 +2,17 @@
 
 本项目的所有重要变更都记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.2.5] - 2026-12-26
+
+### Changed
+
+- 修复只读 symlink 越界与 Git ignored 文件绕过，增加 Job Object 降级进程树回收、`kill_protection`、session id 统一过滤、stdout/stderr/tool 输出上限与 `output_truncated` 标记。日志采用增量 UTF-8 解码并统一为 LF，非法 session 原值不进入 artifacts。CLI 启动新增 3600 秒 grace 的孤儿 runs/worktree 对账，integration 清理改用只读删除并确认 worktree 注册已移除。`task continue` 不再增加 `retry_count`，ownership_lost 写入最小 meta。补充回归测试与安全/适配器文档。
+
+- 真实入口 E2E（`e2e/run_e2e.py`）新增非空 `[folders] exclude`（目录规则与通配）的 folder 只读任务覆盖：验证 copy 快照排除、`isolation.json` 记录 `exclude`、被排除路径写入不触发 `readonly_violation` 与 cleanup，并验证未命中 `exclude` 的路径（如 `rogue.txt`）仍触发 `readonly_violation`。
+- 测试维护：将 `tests/test_folder_fast.py` 拆分为 `tests/test_folder_fast.py`（5 个用例）与 `tests/test_folder_hash_isolation.py`（7 个用例），并将 `e2e/run_e2e.py` 的公共常量与辅助函数抽到 `e2e/e2e_support.py`；测试覆盖、运行时行为与 E2E 入口均无变化。
+- 发布包必选清单与最终 ZIP 预期条目校验同步纳入 `e2e/e2e_support.py`，仓库守卫测试覆盖两者，防止后续调整白名单或打包校验清单漏打 E2E 公共辅助模块。
+- 版本升至 `0.2.5`，同步代码、配置、文档与测试中的当前版本引用；历史 `0.2.4` 及更早条目保留。
+
 ## [0.2.4] - 2026-12-26
 
 ### Added

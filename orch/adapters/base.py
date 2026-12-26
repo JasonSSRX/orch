@@ -21,9 +21,18 @@ SESSION_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
 ADAPTER_API_VERSION = 1
 
 
+def safe_session_id(value):
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value if SESSION_ID_RE.fullmatch(value) else None
+
+
 def validate_session_id(session_id):
-    if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
+    normalized = safe_session_id(session_id)
+    if normalized is None:
         raise OrchError("invalid_session_id", "invalid agent session id")
+    return normalized
 
 
 class AgentAdapter:
@@ -116,8 +125,8 @@ class AgentAdapter:
             if isinstance(node, dict):
                 for key in SESSION_KEYS:
                     value = node.get(key)
-                    if session_box[0] is None and isinstance(value, str) and value.strip():
-                        session_box[0] = value.strip()
+                    if session_box[0] is None:
+                        session_box[0] = safe_session_id(value)
                 marker = node.get("type") or node.get("role") or node.get("event") or ""
                 is_assistant = assistant_ctx or (
                     isinstance(marker, str) and marker.lower() in ASSISTANT_TYPES
@@ -199,8 +208,9 @@ class AgentAdapter:
             if isinstance(node, dict):
                 for key in SESSION_KEYS:
                     value = node.get(key)
-                    if isinstance(value, str) and value.strip():
-                        box[0] = value.strip()
+                    candidate = safe_session_id(value)
+                    if candidate is not None:
+                        box[0] = candidate
                         return
                 for value in node.values():
                     walk(value)

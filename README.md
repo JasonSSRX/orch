@@ -4,7 +4,7 @@
 
 orch 是一个面向 Windows 的本地多智能体控制层（local multi-agent control layer）：统一登记本地项目，以异步任务方式调度已有编码 agent，在独立 worktree 或目录快照中执行任务，并保留任务产物、diff、续聊、并行 group 集成结果与 Advisor 决策记录。orch 不替代 agent，也不接管 agent 的安装、登录与全局配置；它只通过命令行参数和子进程环境调用你已配置好的 agent。
 
-当前版本为 **v0.2.4**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
+当前版本为 **v0.2.5**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
 
 ## 在 MainAgent 中启用规则
 
@@ -20,12 +20,13 @@ orch 是一个面向 Windows 的本地多智能体控制层（local multi-agent 
 - **异步任务**：`task submit` 创建并排队任务，由独立 worker 进程执行；任务状态包括 `queued`、`running`、`done`、`failed`、`cancelled`、`timeout`；`--priority high\|normal\|low` 影响排队顺序但不抢占运行中任务。
 - **任务观测**：`task status` 提供 `elapsed_sec`、`heartbeat_at`、`heartbeat_age_sec`；`task wait` 轮询到终态；`task logs` 查看指定 turn 的脱敏事件、stderr 与结果尾部。
 - **独立 worktree / 快照**：git 任务使用独立 worktree；只读 git 任务使用 detached worktree 并做 fail-closed 隔离校验；folder 只读任务默认复制快照。
+- **输出上限与进程回收**：`[output]` 的 `capture_bytes`、`log_bytes`、`tool_bytes` 默认分别为 8 MiB、32 MiB、4 MiB，必须是正整数。超限保留前段、丢弃后续新行、继续排空管道并写入 `output_truncated` 或 `...[output_truncated]` 标记。worker 的 `kill_protection` 为 `job`、`degraded` 或 `token`。
 - **续聊**：`task continue` 在同一任务和会话上追加 turn，保留完整 diff 与产物。
 - **重试**：`task retry` 复用原任务/worktree 追加新 turn，以新会话重跑 `failed` / `timeout` 任务。
 - **并行 group / integrate**：`task group` 组织并行子任务，`task integrate` 在独立 integration worktree/分支上顺序合并并执行项目 `verify_cmd`。
 - **Advisor**：记录规则或外部 provider 的决策；`shadow` 只记录，`active` 仅让白名单字段 `timeout_hint_sec` 生效。
 - **适配器**：内置 `mock`、`codex`、`trae`、`opencode`、`dsh`，支持 `generic` 配置型适配器与 `ORCH_HOME/adapters/<kind>.py` 本地插件。
-- **清理与 retention**：`task cleanup <task_id>` 立即清理指定任务的 worktree/snapshot 或 group integration worktree（没有 `--apply`）；`task prune` 默认 dry-run，`--apply` 才逐个清理候选。
+- **清理与 retention**：`task cleanup <task_id>` 立即清理指定任务的 worktree/snapshot 或 group integration worktree（没有 `--apply`）；`task prune` 默认 dry-run，`--apply` 才逐个清理候选。CLI 启动会按 3600 秒 grace 对账并清理无 DB 引用的超龄 `runs`、worktree/snapshot 及匹配的 `task/<id>-*` 分支。
 
 ## 系统要求与首发限制
 
@@ -51,13 +52,13 @@ bin\orch.cmd doctor
 
 ### 方式二：发布 ZIP 解压即用
 
-发布包为 `orch-v0.2.4-win64.zip`，压缩包内顶层目录为 `orch-v0.2.4\`。可先用同目录的 `SHA256SUMS` 校验：
+发布包为 `orch-v0.2.5-win64.zip`，压缩包内顶层目录为 `orch-v0.2.5\`。可先用同目录的 `SHA256SUMS` 校验：
 
 ```powershell
-Get-FileHash .\orch-v0.2.4-win64.zip -Algorithm SHA256
+Get-FileHash .\orch-v0.2.5-win64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS
-Expand-Archive .\orch-v0.2.4-win64.zip -DestinationPath C:\tools\orch
-C:\tools\orch\orch-v0.2.4\bin\orch.cmd --version
+Expand-Archive .\orch-v0.2.5-win64.zip -DestinationPath C:\tools\orch
+C:\tools\orch\orch-v0.2.5\bin\orch.cmd --version
 ```
 
 ## 数据目录与示例配置
@@ -194,11 +195,11 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
   - `agent probe --json`：进入探测后返回 `available`、`version`、`error`、`command`、`capabilities` 与可选 `hint`；不可用时退出码 1、`available: false`，payload 仍为 `ok: true` 并带具体 `error`/`hint`。agent 不存在、配置非法或插件加载失败等前置错误才返回 error envelope（`ok: false` + `error`）。
   - `agent smoke --json`：进入执行后返回 `agent_id`、`ok`、`exit_code`、`timed_out`、`final_message`、`session_id`、`duration_ms`、`artifacts_dir`；`ok` 仅在退出码 0、未超时且最终消息非空时为 `true`，否则 `ok: false`、退出码 1（仍返回该 payload，不是 error envelope）。agent 不存在、被禁用、权限不支持或配置/加载错误等前置失败才返回 error envelope。
   - `advisor check --json`：返回 `ok`、`provider`、`checks`、`error`、`model_version`；provider 配置缺失/无效、命令或模型卡检查失败、响应 schema 校验失败时 `ok: false`、退出码 1，仍返回 `checks`/`error` 字段（不是 error envelope）；`config.toml` 非法等早期失败仍返回 error envelope。
-- `--version` 直接输出纯文本 `orch 0.2.4`，不使用 `--json` 响应契约。
+- `--version` 直接输出纯文本 `orch 0.2.5`，不使用 `--json` 响应契约。
 
 | 命令 | 常用参数 / 说明 |
 | --- | --- |
-| `--version` | 纯文本输出 `orch 0.2.4`（不支持 `--json`） |
+| `--version` | 纯文本输出 `orch 0.2.5`（不支持 `--json`） |
 | `doctor` | 配置加载成功后检查 Python、home 可写、SQLite、Git、配置与 agent 配置；核心项失败时 `ok: false` 且退出非零；`config.toml` 非法或早期失败返回 error envelope（无 `checks`） |
 | `agent list` | 列出已发现 agent（`source`: `builtin` / `generic` / `plugin` / `unknown`） |
 | `agent probe <agent_id>` | 探测 agent 可用性；不可用时退出非零、`available: false`、`ok: true` 并返回 `error` 与 `hint`；前置错误为 error envelope |
@@ -242,9 +243,9 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 - **prompt 仅走 stdin**：worker 通过 stdin 把 prompt 投递给 agent；`runs\...\prompt.md` 只记录 `prompt_chars`、`prompt_sha256` 与投递元数据，不落正文；数据库不保存 prompt 正文。generic 适配器不允许 prompt 进入 argv。
 - **密钥与脱敏**：不要把 API Key、token 或账户信息写入代码、配置、prompt、日志或提交。子进程环境为 `minimal_env` + agent 配置的 `env_allowlist`（只列变量名，不写值）；输出、错误与 Advisor 导出会做脱敏。测试只使用假密钥验证脱敏。
 - **插件与命令**：本地插件是可信代码，只从 `ORCH_HOME/adapters/` 按需加载；`.cmd`/`.bat` 命令使用 `cmd.exe /d /s /c` 编码，并拒绝含 `"`、`%`、`!`、CR/LF 的参数。worker 进程通过 Windows Job Object 和 creation token 做归属与回收校验。
-- **清理边界**：`task cleanup` 立即清理指定对象；`task prune` 默认 dry-run、加 `--apply` 才清理候选。两者只删除临时 worktree/snapshot 和可清理的已结束 group integration worktree；不删除 git 分支、`runs\`、`state.db` 行、`trae-home`、`agents\`、`advisors\`。没有后台 daemon 或计划任务。
+- **清理边界**：`task cleanup` 立即清理指定对象；`task prune` 默认 dry-run、加 `--apply` 才清理候选。两者不删除 git 分支或 `runs\`。CLI 启动的孤儿对账仅删除无 DB 引用且超过 3600 秒 grace 的 prepare 残留，并可删除对应 `task/<id>-*` 分支。`state.db` 行、`trae-home`、`agents\`、`advisors\` 不由这些清理删除。没有后台 daemon 或计划任务。
 - **Advisor 限制**：`active` 模式仅让白名单字段 `timeout_hint_sec` 生效，且不覆盖显式 `--timeout`；`agent_ranking`、`risk_flags`、`labels` 只记录不生效。
-- **配置校验**：`config.toml` 的 limits/timeouts/advisor/git/folders/cli/retention 字段类型与范围在加载时校验，非法返回 `config_invalid`；`doctor` 的 `agent_configs` 会报告损坏或非法的 `agents/*.toml`。
+- **配置校验**：`config.toml` 的 limits/timeouts/advisor/git/folders/output/cli/retention 字段类型与范围在加载时校验，非法返回 `config_invalid`；`[output]` 三个上限必须是正整数；`doctor` 的 `agent_configs` 会报告损坏或非法的 `agents/*.toml`。
 
 ### folder 只读快照配置与性能
 
@@ -254,10 +255,18 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 [folders]
 readonly_mode = "copy"   # "copy"（默认）或 "hash"
 exclude = [".git/", "node_modules/", "__pycache__/", "*.pyc"]
+
+[output]
+capture_bytes = 8388608
+log_bytes = 33554432
+tool_bytes = 4194304
 ```
 
 - **`exclude` 语义**：字符串数组，默认 `[]`（不排除任何条目，保持原有严格校验语义）。每个模式先去除首尾空白：若以 `/` 结尾则仅匹配目录，再逐层去掉末尾 `/` 与相邻空白归一化为匹配模式（如 `cache /`、`cache/ `、` cache/` 均归一化为目录规则 `cache`；`my file.txt`、`sub dir/` 保留内部空格）。模式按 POSIX 相对路径或任意一层条目名（basename）做大小写敏感 `fnmatch` 匹配；命中目录时整棵子树不复制也不参与校验。配置校验要求其为字符串数组且每个元素归一化后非空，否则返回 `config_invalid`（键名 `folders.exclude`）；旧配置缺少该键按 `[]` 兼容。
 - **一致性**：`copy` 快照、`hash` 模式 baseline 与 `finalize_readonly` 校验使用同一份 `exclude`；非空 `exclude` 会写入 `runs\<task_id>\isolation.json` 的 `exclude` 字段，旧任务缺少该字段按 `[]` 处理。
+- **symlink 与 Git 状态**：只读快照和 hash 会拒绝绝对 symlink、解析后越出根目录的 symlink，以及指向 excluded 目标的 symlink。目标自身命中 excluded 目录规则时同样拒绝，悬空目标按目录规则保守拒绝。git detached 只读创建后也执行同样扫描。收尾状态使用 `--ignored` 检测 `.gitignore` 和 `.git/info/exclude` 中的新增文件。
+- **日志编码与 session 清理**：stdout/stderr 以增量 UTF-8 解码并将 `CRLF`/`CR` 统一为 `LF`。非法 session id 会递归从 JSON 事件、文本日志和最终消息中清理，worker 只记录固定的 `invalid_session_id_ignored`，不记录非法原值。
+- **测试覆盖**：`e2e/run_e2e.py` 的真实 `bin\orch.cmd` E2E 覆盖非空 `exclude`（目录规则与通配）下的 copy 快照排除、`isolation.json` 记录、被排除路径写入不触发 `readonly_violation` 与快照清理；未命中 `exclude` 的路径写入仍触发 `readonly_violation`。
 - **性能、兼容与并发边界**：`copy` 隔离使用 `shutil.copy2` 复制文件（保留 Windows CopyFile2 快速路径与 `copy2` 元数据）；`with_hash=True` 在复制完成后对稳定的 source 计算 SHA256 并构建 manifest，不再立即读取或 `stat` 新写入的 destination；`with_hash=False` 只复制并返回 `Path`，不计算哈希或构建 manifest。`tree_manifest` / `tree_hash` 与 source 哈希在文件数 ≥32 时使用最多 `min(8, CPU 数)` 个标准库线程并行，小目录保持串行。普通文件复制是否成功由 `shutil.copy2` 成功/异常判定（异常统一包装为 `snapshot_failed` 且含相对路径）。folder 只读快照准备期间要求源目录不被并发修改（正常提交任务前提）：哈希完成后会再次校验源文件 `(st_size, st_mtime_ns)`，若发现并发修改则清理临时快照并以 `snapshot_failed` 失败（`source changed during snapshot`），而不是静默生成不一致基线。Windows junction 按目录递归复制与哈希（不视为 symlink），指向源目录外部的 junction 会被纳入读取/复制范围，不建议在受保护目录放置指向外部或祖先的 junction；检测到指回自身或祖先的目录环会以 `snapshot_failed`（`directory cycle detected`）失败。返回条目排序、SHA256 值与 `snapshot_failed`（含相对路径）错误语义不变。
 - **快照元数据契约**：copy 阶段通过 `copystat` 保留文件权限与时间等元数据；manifest 与 `finalize_readonly` 完成校验只覆盖内容/路径结构，不校验这些元数据。快照不保证 NTFS 备用数据流（ADS）、Windows 隐藏/系统属性以及 symlink 自身时间戳等扩展元数据（基线 `copy2` 保留的额外元数据不再承诺）。
 
@@ -287,10 +296,10 @@ exclude = [".git/", "node_modules/", "__pycache__/", "*.pyc"]
 - 提交前快速门禁：`pwsh -NoProfile -File scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E`
 - 全量门禁：`pwsh -NoProfile -File scripts/check.ps1`（`compileall` + unittest + `e2e/run_e2e.py`，期望输出 `GATE PASSED`）
 - 构建发布包：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist`
-  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.2.4`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
-  - 输出：`dist\orch-v0.2.4-win64.zip`（顶层目录 `orch-v0.2.4\`）与 `dist\SHA256SUMS`（格式 `<lowercase sha256>  orch-v0.2.4-win64.zip`）
-  - 仅按显式白名单复制，排除 `.git`、`dist`、`orch-data`、`secrets`、`.ssh`、`state.db`、`runs`、`worktrees`、缓存、`.env*` 与 key/token 文件，并对 staging 的相对路径与文件内容做私有路径/敏感内容扫描。
-- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.4-win64.zip`
+  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.2.5`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
+  - 输出：`dist\orch-v0.2.5-win64.zip`（顶层目录 `orch-v0.2.5\`）与 `dist\SHA256SUMS`（格式 `<lowercase sha256>  orch-v0.2.5-win64.zip`）
+  - 仅按显式白名单复制，排除 `.git`、`dist`、`orch-data`、`secrets`、`.ssh`、`state.db`、`runs`、`worktrees`、缓存、`.env*` 与 key/token 文件，并对 staging 的相对路径与文件内容做私有路径/敏感内容扫描。必选清单覆盖 `e2e/run_e2e.py` 与 `e2e/e2e_support.py`。
+- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.5-win64.zip`
   - 参数：`-Package`（ZIP 路径，也支持已解压目录）、`-KeepTemp`（保留临时目录）
   - ZIP 模式要求文件名严格匹配 `orch-v<ver>-win64.zip`（否则直接失败），并校验 `<ver>` 与包内 `orch/__init__.py` 的 `__version__` 一致；目录模式直接从包内 `orch/__init__.py` 推导版本。随后断言 `orch --version` 输出 `orch <ver>`，再验证默认 home 下的 doctor/state.db、默认仅 mock、包内 E2E、`task prune`、临时 generic fake CLI 与本地插件
   - 验证期间切换到安装根目录运行（确保 `-m orch` 导入被验证包自身）并设置 `PYTHONDONTWRITEBYTECODE=1`；结束时恢复原工作目录与环境变量并清理临时目录，最终检查包目录无 `__pycache__`/`*.pyc`；清理失败会打印 WARNING 并返回非零
@@ -298,6 +307,8 @@ exclude = [".git/", "node_modules/", "__pycache__/", "*.pyc"]
 - Tag 自动发布：`.github/workflows/release.yml` 在推送 `v*` tag 时运行（`windows-latest` + Python 3.12）：校验 tag 与 `orch/__init__.py` 的 `__version__` 一致，执行 `scripts/check.ps1`，构建 `orch-v<ver>-win64.zip`，运行 `scripts/verify_install.ps1`，然后创建或更新 GitHub Release 附件（`orch-v<ver>-win64.zip` + `SHA256SUMS`）。无需额外 secrets，重复运行会幂等覆盖附件。
 
 测试使用临时 `ORCH_HOME`、临时 `LOCALAPPDATA` 与临时 git 仓库，不触碰真实项目、真实用户目录或真实凭据。
+
+- 测试与 E2E 结构：单元测试文件按职责拆分在 `tests/` 下；真实入口 E2E 运行入口仍为 `e2e/run_e2e.py`，公共常量与辅助函数位于 `e2e/e2e_support.py`；测试运行入口与命令不变。
 
 ## 文档索引
 

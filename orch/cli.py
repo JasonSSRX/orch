@@ -304,6 +304,11 @@ def main(argv=None):
         home = ensure_home()
         cfg = load_config(home)
         conn = db.connect(home)
+        try:
+            from .orphan_ops import reconcile_orphans
+            reconcile_orphans(conn, home)
+        except Exception:
+            pass
         exit_code = 0
         try:
             if args.cmd == "doctor":

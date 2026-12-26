@@ -112,6 +112,7 @@ def run_git(args, cwd=None, timeout=120, check=False):
 GIT_IDENTITY = [
     "-c", "user.name=orch", "-c", "user.email=orch@local", "-c", "core.quotepath=false",
 ]
+DEFAULT_TOOL_OUTPUT_BYTES = 4 * 1024 * 1024
 
 
 def pid_alive(pid):
@@ -125,7 +126,7 @@ def kill_tree(pid, token=None, job_name=None):
 
 
 def run_process(argv, cwd=None, env=None, stdin_data=None, timeout=None, shell=False,
-                text=True, encoding="utf-8", errors="replace"):
+                text=True, encoding="utf-8", errors="replace", max_output_bytes=None):
     if shell:
         cmd = argv
     else:
@@ -143,19 +144,45 @@ def run_process(argv, cwd=None, env=None, stdin_data=None, timeout=None, shell=F
     proc = subprocess.Popen(cmd, shell=shell, **kwargs)
     from .process import (
         assign_pid_to_job, close_job_handle, create_anonymous_job,
-        process_start_token, terminate_job_handle, terminate_process_token,
+        process_start_token, terminate_job_handle, terminate_process_tree_token,
     )
     token = process_start_token(proc.pid)
     job_handle = create_anonymous_job()
-    if job_handle:
-        assign_pid_to_job(job_handle, proc.pid)
+    if job_handle and not assign_pid_to_job(job_handle, proc.pid):
+        close_job_handle(job_handle)
+        job_handle = None
+    limit = DEFAULT_TOOL_OUTPUT_BYTES if max_output_bytes is None else int(max_output_bytes)
+    limit = max(1, limit)
     out_chunks = []
     err_chunks = []
+    truncated = [False, False]
 
-    def _pump(stream, chunks):
+    def _pump(stream, chunks, index):
         try:
-            for chunk in stream:
-                chunks.append(chunk)
+            total = 0
+            while True:
+                chunk = stream.read(65536)
+                if not chunk:
+                    break
+                if text:
+                    size = len(chunk.encode(encoding, errors=errors))
+                else:
+                    size = len(chunk)
+                remaining = limit - total
+                if remaining > 0:
+                    if size <= remaining:
+                        chunks.append(chunk)
+                        total += size
+                    else:
+                        if text:
+                            encoded = chunk.encode(encoding, errors=errors)[:remaining]
+                            chunks.append(encoded.decode(encoding, errors="ignore"))
+                        else:
+                            chunks.append(chunk[:remaining])
+                        total = limit
+                        truncated[index] = True
+                else:
+                    truncated[index] = True
         except Exception:
             pass
         finally:
@@ -182,8 +209,8 @@ def run_process(argv, cwd=None, env=None, stdin_data=None, timeout=None, shell=F
                 pass
 
     threads = [
-        threading.Thread(target=_pump, args=(proc.stdout, out_chunks), daemon=True),
-        threading.Thread(target=_pump, args=(proc.stderr, err_chunks), daemon=True),
+        threading.Thread(target=_pump, args=(proc.stdout, out_chunks, 0), daemon=True),
+        threading.Thread(target=_pump, args=(proc.stderr, err_chunks, 1), daemon=True),
     ]
     if stdin_data is not None:
         threads.append(threading.Thread(target=_feed, daemon=True))
@@ -196,17 +223,19 @@ def run_process(argv, cwd=None, env=None, stdin_data=None, timeout=None, shell=F
             timed_out = True
             if job_handle and terminate_job_handle(job_handle):
                 pass
-            elif token and terminate_process_token(proc.pid, token):
+            elif token and terminate_process_tree_token(proc.pid, token):
                 pass
             elif proc.poll() is None:
                 proc.kill()
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                if token:
-                    terminate_process_token(proc.pid, token)
-                else:
-                    proc.kill()
+                terminated = bool(token and terminate_process_tree_token(proc.pid, token))
+                if not terminated and proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
                 try:
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
@@ -219,7 +248,14 @@ def run_process(argv, cwd=None, env=None, stdin_data=None, timeout=None, shell=F
         close_job_handle(job_handle)
     exit_code = proc.returncode if proc.returncode is not None else -1
     join = "".join if text else b"".join
-    return exit_code, join(out_chunks), join(err_chunks), timed_out
+    stdout = join(out_chunks)
+    stderr = join(err_chunks)
+    marker = b"\n...[output_truncated]\n" if not text else "\n...[output_truncated]\n"
+    if truncated[0]:
+        stdout += marker
+    if truncated[1]:
+        stderr += marker
+    return exit_code, stdout, stderr, timed_out
 
 
 def read_text(path, default=None):

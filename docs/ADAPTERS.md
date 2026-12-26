@@ -57,6 +57,7 @@ orch 通过适配器（adapter）调用编码 agent。当前支持三层适配�
 - `json`：把全部非空行拼成整体做 `json.loads`；`session_id_json` / `final_message_json` 按路径提取；未设置路径时 `final_message` 沿用 base 的 JSON 文本遍历规则。整体解析失败时退回 base 逐行解析（不报错），逐行解析出的 JSON 对象仍会应用 `session_id_json` / `session_id_regex` 等提取器（配置了提取器但未匹配/非法时为 `None`，不回退 base session；未配置提取器时保持合法默认解析）。
 - `text`：`final_message = "\n".join(原始行).strip()`（多行整段保留，不只取最后一行）；`raw_text` 同 `final_message`；`events` 至少含 `{"event": "message", "text": final_message}`（非空时）；`session_id` 用 `session_id_regex` 对整个文本 `search`，否则为 `None`。
 - 提取到的 `session_id` 必须满足 base 的 `validate_session_id`（`^[A-Za-z0-9._:-]{1,200}$`）；不合法时**忽略并置为 `None`**，不会让任务失败。
+- base 适配器的 `parse_stream` 与 `extract_session_id` 会 DFS 扫描候选并跳过非法值，继续寻找后续合法值。worker 会再次校验插件返回值，非法值只写固定的 `invalid_session_id_ignored` 日志，不记录原值，并重建唯一合法 session 事件。落盘前逐行解析 JSON 并递归删除非法的字符串或非字符串 session 字段，清理嵌套事件和文本日志中的非法原值，事件与日志统一使用 UTF-8/LF。
 - session id 权威性：generic 只以自身配置的 `session_id_json` / `session_id_regex`（以及未配置提取器时的合法 base 默认解析）为准；`GenericAdapter.extract_session_id()` 固定返回 `None`，**不会**从 `events` 回退提取。`parse_stream` 返回的 `events` 会清除原始 session 事件，避免未选中/非法值泄漏或冲突；合法最终 session 由 worker 写入规范 session event。非法或未匹配一律为 `None`。
 
 ### 支持边界

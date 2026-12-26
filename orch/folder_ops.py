@@ -1,6 +1,7 @@
 import fnmatch
 import hashlib
 import json
+import ntpath
 import os
 import shutil
 import stat
@@ -69,6 +70,59 @@ def _is_excluded(rel_posix, name, is_dir, rules):
         if fnmatch.fnmatchcase(rel_posix, pattern) or fnmatch.fnmatchcase(name, pattern):
             return True
     return False
+
+
+def _assert_safe_symlink(root, link_path, target, rel, exclude=()):
+    """Reject links that are absolute, escape root, or resolve into excludes."""
+    rules = exclude if all(
+        isinstance(item, tuple) and len(item) == 2 for item in (exclude or ())
+    ) else _exclude_rules(exclude)
+    if os.path.isabs(target) or ntpath.isabs(target) or target.startswith(("\\\\?\\", "//?/")):
+        raise _snapshot_failed(f"unsafe symlink (absolute): {rel}")
+    root_real = os.path.realpath(root)
+    try:
+        resolved = os.path.realpath(os.path.join(os.path.dirname(link_path), target))
+        if os.path.commonpath((root_real, resolved)) != root_real:
+            raise _snapshot_failed(f"unsafe symlink (escapes root): {rel}")
+    except ValueError as exc:
+        raise _snapshot_failed(f"unsafe symlink (escapes root): {rel}") from exc
+    target_rel = os.path.relpath(resolved, root_real).replace("\\", "/")
+    parts = target_rel.split("/") if target_rel not in ("", ".") else []
+    target_is_dir = os.path.isdir(resolved)
+    target_is_missing = not os.path.exists(resolved)
+    for index in range(1, len(parts) + 1):
+        candidate = "/".join(parts[:index])
+        is_dir = index < len(parts) or (index == len(parts) and (target_is_dir or target_is_missing))
+        if _is_excluded(candidate, parts[index - 1], is_dir, rules):
+            raise _snapshot_failed(f"unsafe symlink (excluded target): {rel}")
+    return resolved
+
+
+def assert_safe_symlinks(root, exclude=()):
+    root = Path(root)
+    rules = _exclude_rules(exclude)
+    def walk(directory, prefix=""):
+        try:
+            children = list(os.scandir(directory))
+        except OSError as exc:
+            raise _snapshot_failed(f"cannot read directory {directory}: {exc}") from exc
+        for entry in children:
+            rel = f"{prefix}/{entry.name}" if prefix else entry.name
+            rel = rel.replace("\\", "/")
+            try:
+                kind = _entry_kind(entry)
+                if _is_excluded(rel, entry.name, kind == "dir", rules):
+                    continue
+                if kind == "symlink":
+                    _assert_safe_symlink(root, entry.path, os.readlink(entry.path), rel, rules)
+                elif kind == "dir":
+                    walk(entry.path, rel)
+            except OrchError:
+                raise
+            except OSError as exc:
+                raise _snapshot_failed(f"cannot read {rel}: {exc}") from exc
+    walk(root)
+    return True
 
 
 def _entry_kind(entry):
@@ -147,10 +201,12 @@ def _collect_manifest(root, rules):
                 if _is_excluded(rel_posix, entry.name, kind == "dir", rules):
                     continue
                 if kind == "symlink":
+                    target = os.readlink(entry.path)
+                    _assert_safe_symlink(root, entry.path, target, rel_posix, rules)
                     entries.append({
                         "path": rel_posix,
                         "type": "symlink",
-                        "target": os.readlink(entry.path),
+                        "target": target,
                     })
                 elif kind == "dir":
                     identity = _directory_identity(entry.path)
@@ -240,6 +296,7 @@ def _copy_tree(src_root, dst_root, rules, with_hash):
                     continue
                 if kind == "symlink":
                     target = os.readlink(entry.path)
+                    _assert_safe_symlink(src_root, entry.path, target, rel_posix, rules)
                     os.symlink(target, dst_path)
                     if with_hash:
                         entries.append({

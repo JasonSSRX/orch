@@ -5,10 +5,10 @@ import sys
 import threading
 import time
 from pathlib import Path
-
 from . import db, git_ops
 from .adapters import create_adapter
-from .config import ensure_home, load_agent, load_config
+from .adapters.base import safe_session_id
+from .config import OUTPUT_DEFAULTS, ensure_home, load_agent, load_config
 from .errors import OrchError
 from .process import (
     assign_pid_to_job, close_job_handle, close_process_handles, create_anonymous_job,
@@ -16,12 +16,16 @@ from .process import (
 )
 from .readonly_ops import finalize_readonly, is_readonly, isolation_mode
 from .scheduling import pick_claim_candidate
-from .security import agent_env, redact, redact_obj
+from .security import agent_env, redact
 from .task_ops import owns_turn, reconcile_dead_workers
 from .util import append_text_safe, now_iso, write_text
 from .util import run_git as _util_run_git
-from .worker_helpers import StreamLogPump, fail_worker_error, run_setup as _run_setup
-
+from .worker_helpers import (
+    StreamLogPump, fail_worker_error, run_setup as _run_setup,
+    collect_invalid_session_values, sanitize_session_lines, sanitize_session_text,
+    sanitize_session_value,
+)
+from .worker_meta import early_failure_meta, ownership_lost_meta, write_meta
 run_git = _util_run_git
 
 
@@ -65,15 +69,6 @@ def _try_claim(conn, cfg, task_id, turn_id):
             pass
         raise
 
-
-def _write_meta(run_dir, meta):
-    safe = redact_obj(meta)
-    write_text(
-        Path(run_dir) / "meta.json",
-        json.dumps(safe, ensure_ascii=False, indent=2, sort_keys=True),
-    )
-
-
 def _finish_db(conn, task_id, turn_id, status, exit_code, error_code, session_id, duration_ms):
     now = now_iso()
     conn.execute("BEGIN IMMEDIATE")
@@ -111,19 +106,21 @@ def _finish_db(conn, task_id, turn_id, status, exit_code, error_code, session_id
             pass
         raise
 
-
 def _finalize_git(task, run_dir, cfg=None):
     runner = run_git if run_git is not _util_run_git else None
     return git_ops.finalize_git(task, run_dir, cfg, git_runner=runner)
 
+def resolve_kill_protection(os_name, worker_ok, worker_required, agent_ok):
+    if os_name != "nt":
+        return "token"
+    return "job" if ((not worker_required or worker_ok) and agent_ok) else "degraded"
 
-def _execute(conn, cfg, home, task, turn, prompt_text):
+def _execute(conn, cfg, home, task, turn, prompt_text, worker_job_ok=False,
+             worker_job_required=False):
     task_id = task["id"]
     turn_id = turn["id"]
     run_dir = Path(turn["run_dir"])
     run_dir.mkdir(parents=True, exist_ok=True)
-    if not owns_turn(conn, task_id, turn_id):
-        return
     project = db.fetchone(conn, "SELECT * FROM projects WHERE id = ?", (task["project_id"],))
     if not project:
         raise RuntimeError(f"project missing for task {task_id}")
@@ -132,46 +129,53 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
     started_at = now_iso()
     start_mono = time.monotonic()
     mode = isolation_mode(project, task, cfg)
-
+    kill_protection = resolve_kill_protection(
+        os.name, worker_job_ok, worker_job_required, False,
+    )
+    if not owns_turn(conn, task_id, turn_id):
+        current_task = db.fetchone(conn, "SELECT status FROM tasks WHERE id = ?", (task_id,))
+        current_turn = db.fetchone(conn, "SELECT status FROM task_turns WHERE id = ?", (turn_id,))
+        task_status = current_task["status"] if current_task else None
+        turn_status = current_turn["status"] if current_turn else None
+        if task_status != "cancelled" and turn_status != "cancelled":
+            write_meta(run_dir, ownership_lost_meta(
+                task, turn, adapter, task.get("worktree_path") or project["path"],
+                None, started_at, 0, mode, kill_protection, False,
+            ))
+        return
     if prompt_text is None or not str(prompt_text).strip():
         duration_ms = int((time.monotonic() - start_mono) * 1000)
         write_text(run_dir / "result.md", "prompt_missing\n")
-        _write_meta(run_dir, {
-            "task_id": task_id, "turn_id": turn_id, "turn_no": turn["turn_no"],
-            "agent_id": task["agent_id"], "permission": task["permission"],
-            "cwd": task.get("worktree_path") or project["path"],
-            "branch": task.get("branch"), "base_commit": task.get("base_commit"),
-            "worker_pid": os.getpid(), "status": "failed", "error_code": "prompt_missing",
-            "exit_code": None, "duration_ms": duration_ms, "started_at": started_at,
-            "ended_at": now_iso(), "session_id": task.get("agent_session_id"),
-            "message": "prompt_missing", "isolation_mode": mode,
-            "readonly_violation": False,
-        })
+        write_meta(run_dir, early_failure_meta(
+            task, turn, project, mode, started_at, duration_ms,
+            "prompt_missing", "prompt_missing", kill_protection, adapter.kind,
+        ))
         _finish_db(conn, task_id, turn_id, "failed", None, "prompt_missing",
                    task.get("agent_session_id"), duration_ms)
         return
     prompt = str(prompt_text)
-
     ok, setup_error = _run_setup(project, task, turn, run_dir, cfg)
     if not ok:
         duration_ms = int((time.monotonic() - start_mono) * 1000)
         write_text(run_dir / "result.md", redact(setup_error) + "\n")
-        _write_meta(run_dir, {
-            "task_id": task_id, "turn_id": turn_id, "turn_no": turn["turn_no"],
-            "agent_id": task["agent_id"], "permission": task["permission"],
-            "cwd": task.get("worktree_path") or project["path"],
-            "branch": task.get("branch"), "base_commit": task.get("base_commit"),
-            "worker_pid": os.getpid(), "status": "failed", "error_code": "setup_failed",
-            "exit_code": None, "duration_ms": duration_ms, "started_at": started_at,
-            "ended_at": now_iso(), "session_id": task.get("agent_session_id"),
-            "message": setup_error, "isolation_mode": mode,
-            "readonly_violation": False,
-        })
+        write_meta(run_dir, early_failure_meta(
+            task, turn, project, mode, started_at, duration_ms,
+            "setup_failed", setup_error, kill_protection, adapter.kind,
+        ))
         _finish_db(conn, task_id, turn_id, "failed", None, "setup_failed",
                    task.get("agent_session_id"), duration_ms)
         return
-
     if not owns_turn(conn, task_id, turn_id):
+        current_task = db.fetchone(conn, "SELECT status FROM tasks WHERE id = ?", (task_id,))
+        current_turn = db.fetchone(conn, "SELECT status FROM task_turns WHERE id = ?", (turn_id,))
+        task_status = current_task["status"] if current_task else None
+        turn_status = current_turn["status"] if current_turn else None
+        if task_status != "cancelled" and turn_status != "cancelled":
+            write_meta(run_dir, ownership_lost_meta(
+                task, turn, adapter, task.get("worktree_path") or project["path"],
+                None, started_at, int((time.monotonic() - start_mono) * 1000),
+                mode, kill_protection, False,
+            ))
         return
     cwd = task.get("worktree_path") or project["path"]
     if task.get("worktree_path") and not Path(cwd).exists():
@@ -189,10 +193,8 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
     stdout_lines = []
     log_pumps = []
     timed_out = cancelled = ownership_lost = False
-
     def terminate_agent():
         return terminate_owned(proc, agent_token, job_handle=agent_job)
-
     try:
         proc = subprocess.Popen(
             argv,
@@ -212,8 +214,15 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
             append_text_safe(Path(run_dir) / "worker.log", f"agent_job_assign_failed pid={proc.pid}")
             close_job_handle(agent_job)
             agent_job = None
+            agent_job_ok = False
         elif os.name == "nt" and not agent_job:
             append_text_safe(Path(run_dir) / "worker.log", f"agent_job_unavailable pid={proc.pid}")
+            agent_job_ok = False
+        else:
+            agent_job_ok = os.name != "nt" or bool(agent_job)
+        kill_protection = resolve_kill_protection(
+            os.name, worker_job_ok, worker_job_required, agent_job_ok,
+        )
         cur = conn.execute(
             "UPDATE tasks SET agent_pid = ?, agent_token = ?, updated_at = ?"
             " WHERE id = ? AND active_turn_id = ? AND status = 'running'",
@@ -225,12 +234,23 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
         else:
             events_path = run_dir / "events.jsonl"
             stderr_path = run_dir / "stderr.log"
-
-            stdout_pump = StreamLogPump(proc.stdout, events_path, collected=stdout_lines)
+            output_cfg = {
+                "capture_bytes": OUTPUT_DEFAULTS["capture_bytes"],
+                "log_bytes": OUTPUT_DEFAULTS["log_bytes"],
+            }
+            output_cfg.update(cfg.get("output") or {})
+            stdout_pump = StreamLogPump(
+                proc.stdout, events_path, collected=stdout_lines,
+                max_capture_bytes=output_cfg.get("capture_bytes"),
+                max_log_bytes=output_cfg.get("log_bytes"),
+            )
             log_pumps.append(stdout_pump)
-            stderr_pump = StreamLogPump(proc.stderr, stderr_path)
+            stderr_pump = StreamLogPump(
+                proc.stderr, stderr_path,
+                max_log_bytes=output_cfg.get("log_bytes"),
+                max_capture_bytes=output_cfg.get("capture_bytes"),
+            )
             log_pumps.append(stderr_pump)
-
             def write_stdin():
                 try:
                     if stdin_text:
@@ -240,10 +260,8 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
                     proc.stdin.close()
                 except Exception:
                     pass
-
             if stdin_text is not None:
                 threading.Thread(target=write_stdin, daemon=True).start()
-
             timeout_sec = float(task.get("timeout_sec") or cfg.get("timeouts", {}).get("task_sec", 1800))
             last_check = 0.0
             last_heartbeat = start_mono
@@ -302,7 +320,13 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
             close_job_handle(agent_job)
             agent_job = None
         close_process_handles(proc)
+    output_truncated = any(getattr(pump, "truncated", False) for pump in log_pumps)
     if ownership_lost:
+        write_meta(run_dir, ownership_lost_meta(
+            task, turn, adapter, cwd, proc, started_at,
+            int((time.monotonic() - start_mono) * 1000), mode,
+            kill_protection, output_truncated,
+        ))
         return
     row = db.fetchone(conn, "SELECT status FROM task_turns WHERE id = ?", (turn_id,))
     if row and row["status"] == "cancelled":
@@ -316,19 +340,45 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
         status, error_code = "done", None
     else:
         status, error_code = "failed", f"agent_exit_{exit_code}"
-
+    stdout_lines, invalid_session_values, session_changed = sanitize_session_lines(
+        stdout_lines, return_changed=True,
+    )
     parsed = adapter.parse_stream(stdout_lines)
-    session_id = parsed.get("session_id") or adapter.extract_session_id(parsed.get("events", []))
+    raw_session_id = parsed.get("session_id") or adapter.extract_session_id(parsed.get("events", []))
+    invalid_values = set(invalid_session_values)
+    collect_invalid_session_values(parsed, invalid_values)
+    session_id = safe_session_id(raw_session_id)
+    if raw_session_id is not None and session_id is None:
+        if isinstance(raw_session_id, str):
+            invalid_values.add(raw_session_id)
+        session_changed = True
+    cleaned_parsed = sanitize_session_value(parsed, invalid_values)
+    session_changed = session_changed or cleaned_parsed != parsed
+    if invalid_values or session_changed:
+        stdout_lines, _, rewrite_changed = sanitize_session_lines(
+            stdout_lines, invalid_values, return_changed=True,
+        )
+        session_changed = session_changed or rewrite_changed
+        write_text(run_dir / "events.jsonl", "".join(stdout_lines))
+        for name in ("stderr.log", "worker.log"):
+            path = run_dir / name
+            try:
+                current = path.read_text(encoding="utf-8", errors="replace")
+                write_text(path, sanitize_session_text(current, invalid_values))
+            except OSError:
+                pass
+        append_text_safe(Path(run_dir) / "worker.log", "invalid_session_id_ignored")
+        parsed = cleaned_parsed
     final_message = redact(parsed.get("final_message") or "")
-    events = list(parsed.get("events") or [])
-    if session_id and not any(ev.get("event") == "session" for ev in events):
+    events = [event for event in list(parsed.get("events") or []) if isinstance(event, dict)]
+    events = [event for event in events if event.get("event") != "session"]
+    if session_id:
         events.insert(0, {"event": "session", "session_id": session_id})
     events.append({"event": "exit", "code": exit_code})
     normalized = "\n".join(redact(json.dumps(ev, ensure_ascii=False)) for ev in events) + "\n"
     write_text(run_dir / "normalized.jsonl", normalized)
     result_text = final_message + ("\n" if final_message else "")
     write_text(run_dir / "result.md", result_text)
-
     changed_files, diff_stat, git_error = [], "", None
     readonly_violation = False
     readonly_error = None
@@ -368,7 +418,6 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
             )
     elif not (run_dir / "diff.patch").exists():
         write_text(run_dir / "diff.patch", "")
-
     duration_ms = int((time.monotonic() - start_mono) * 1000)
     ended_at = now_iso()
     meta = {
@@ -383,14 +432,14 @@ def _execute(conn, cfg, home, task, turn, prompt_text):
         "changed_files": changed_files, "diff_stat": diff_stat,
         "final_message_chars": len(final_message), "isolation_mode": mode,
         "readonly_violation": readonly_violation,
+        "kill_protection": kill_protection, "output_truncated": output_truncated,
     }
     if git_error:
         meta["git_finalize_error"] = git_error
     if readonly_error:
         meta["readonly_error"] = readonly_error
-    _write_meta(run_dir, meta)
+    write_meta(run_dir, meta)
     _finish_db(conn, task_id, turn_id, status, exit_code, error_code, session_id, duration_ms)
-
 
 def worker_main(task_id, turn_id):
     try:
@@ -433,7 +482,10 @@ def worker_main(task_id, turn_id):
             append_text_safe(Path(turn["run_dir"]) / "worker.log", "job_object_unavailable")
         task = db.fetchone(conn, "SELECT * FROM tasks WHERE id = ?", (task_id,))
         turn = db.fetchone(conn, "SELECT * FROM task_turns WHERE id = ?", (turn_id,))
-        _execute(conn, cfg, home, task, turn, prompt_text)
+        _execute(
+            conn, cfg, home, task, turn, prompt_text,
+            worker_job_ok=job_ok, worker_job_required=job_required,
+        )
     except Exception as exc:
         error_code = exc.code if isinstance(exc, OrchError) else "worker_error"
         fail_worker_error(conn, home, task_id, turn_id, exc, error_code=error_code)

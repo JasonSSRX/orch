@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.2.4",
+    [string]$Version = "0.2.5",
     [string]$OutDir = "",
     [switch]$NoHash
 )
@@ -106,7 +106,7 @@ try {
         "docs\MAIN_AGENT.md", "prompts\mainagent-bootstrap.md",
         "examples\agents\codex.toml", "examples\agents\generic.toml",
         "examples\agents\claude.toml",
-        "e2e\run_e2e.py", "scripts\check.ps1", "scripts\build_release.ps1",
+        "e2e\run_e2e.py", "e2e\e2e_support.py", "scripts\check.ps1", "scripts\build_release.ps1",
         "scripts\verify_install.ps1", ".githooks\pre-commit",
         ".github\workflows\ci.yml", ".github\workflows\release.yml",
         "tests\test_portability.py", "tests\test_repo_guards.py"
@@ -257,6 +257,7 @@ try {
         "$packageName/LICENSE",
         "$packageName/README.md",
         "$packageName/e2e/run_e2e.py",
+        "$packageName/e2e/e2e_support.py",
         "$packageName/scripts/verify_install.ps1"
     )) {
         if ($entryNames -notcontains $expected) {

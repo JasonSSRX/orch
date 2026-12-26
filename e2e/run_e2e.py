@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -8,85 +7,10 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-ORCH_CMD = ROOT / "bin" / "orch.cmd"
-FAKE_SECRET = "sk-e2e-fake-secret-1234567890"
-PROMPT_MARKER = "E2E_PROMPT_BODY_MARKER"
-TERMINAL = {"done", "failed", "cancelled", "timeout"}
-
-
-def fail(message, proc=None):
-    print(f"E2E FAILED: {message}")
-    if proc is not None:
-        print(f"  rc={proc.returncode} stdout={proc.stdout!r} stderr={proc.stderr!r}")
-    raise SystemExit(1)
-
-
-def read_package_version():
-    init_path = ROOT / "orch" / "__init__.py"
-    try:
-        text = init_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        fail(f"could not read package version from {init_path}: {exc}")
-    match = re.search(r"__version__\s*=\s*['\"]([^'\"]+)['\"]", text)
-    if not match or not match.group(1).strip():
-        fail(f"could not parse __version__ from {init_path}")
-    return match.group(1).strip()
-
-
-def run_orch(home, args, timeout=120, expect_ok=True):
-    env = os.environ.copy()
-    for key in list(env):
-        if key.upper() == "DEEPSEEK_API_KEY":
-            env.pop(key, None)
-    env["ORCH_HOME"] = str(home)
-    env["ORCH_PYTHON"] = sys.executable
-    env["DEEPSEEK_API_KEY"] = FAKE_SECRET
-    proc = subprocess.run(
-        [str(ORCH_CMD)] + [str(a) for a in args] + ["--json"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, env=env,
-    )
-    if expect_ok and proc.returncode != 0:
-        fail(f"command failed: {args}", proc)
-    if not expect_ok and proc.returncode == 0:
-        fail(f"command unexpectedly succeeded: {args}", proc)
-    lines = [line for line in proc.stdout.strip().splitlines() if line.strip()]
-    if len(lines) != 1:
-        fail(f"stdout is not a single JSON object for {args}", proc)
-    data = json.loads(lines[0])
-    if data.get("ok") is not True:
-        fail(f"JSON ok is not true for {args}: {data}", proc)
-    return data, proc
-
-
-def run_raw(home, args, timeout=60):
-    env = os.environ.copy()
-    env["ORCH_HOME"] = str(home)
-    env["ORCH_PYTHON"] = sys.executable
-    return subprocess.run(
-        [str(ORCH_CMD)] + [str(a) for a in args],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, env=env,
-    )
-
-
-def write_prompt(tmp, name, text):
-    path = tmp / name
-    path.write_text(text, encoding="utf-8", newline="\n")
-    return path
-
-
-def wait_task(home, task_id, timeout=45):
-    deadline = time.time() + timeout
-    last = None
-    while time.time() < deadline:
-        data, _ = run_orch(home, ["task", "status", task_id], timeout=30)
-        last = data
-        if data.get("status") in TERMINAL:
-            return data
-        time.sleep(0.2)
-    fail(f"task {task_id} did not finish: {last}")
+from e2e_support import (
+    FAKE_SECRET, ORCH_CMD, PROMPT_MARKER, TERMINAL,
+    fail, read_package_version, run_orch, run_raw, wait_task, write_prompt,
+)
 
 
 def main():
@@ -124,6 +48,15 @@ def main():
                 "env_allowlist = []", 'env_allowlist = ["DEEPSEEK_API_KEY"]',
             ),
             encoding="utf-8",
+        )
+
+        cfg_path = home / "config.toml"
+        cfg_text = cfg_path.read_text(encoding="utf-8")
+        if cfg_text.count("exclude = []") != 1:
+            fail("default config.toml must contain exactly one exclude = []")
+        cfg_path.write_text(
+            cfg_text.replace("exclude = []", 'exclude = ["ignored/", "*.log"]'),
+            encoding="utf-8", newline="\n",
         )
 
         project, _ = run_orch(home, [
@@ -283,6 +216,61 @@ def main():
         if not folder_cleanup["cleaned"] or snapshot.exists():
             fail(f"folder snapshot cleanup failed: {folder_cleanup}")
         print("e2e: folder readonly copy ok")
+
+        ex_proj, _ = run_orch(home, [
+            "project", "create", "--parent", str(tmp), "--name", "e2eexclude",
+            "--kind", "folder",
+        ])
+        ex_proj = ex_proj["project"]
+        ex_src = Path(ex_proj["path"])
+        (ex_src / "ignored").mkdir(parents=True)
+        (ex_src / "keep.txt").write_text("keep\n", encoding="utf-8")
+        (ex_src / "ignored" / "secret.txt").write_text("secret\n", encoding="utf-8")
+        (ex_src / "debug.log").write_text("debug\n", encoding="utf-8")
+        px = write_prompt(
+            tmp, "pex.md",
+            "MOCK_WRITE trace.log changed\nMOCK_WRITE ignored/note.txt created\n"
+            "MOCK_FINAL E2E_EXCLUDE_OK\n",
+        )
+        ex_submit, _ = run_orch(home, [
+            "task", "submit", "--project", ex_proj["id"], "--title", "e2e folder exclude",
+            "--agent", "mock", "--prompt-file", str(px), "--permission", "read-only",
+        ])
+        ex_id = ex_submit["task_id"]
+        tracked.append(ex_id)
+        ex_status = wait_task(home, ex_id)
+        ex_result, _ = run_orch(home, ["task", "result", ex_id, "--full"])
+        if ex_status["status"] != "done" or "E2E_EXCLUDE_OK" not in ex_result["final_message"]:
+            fail(f"folder exclude readonly task failed: {ex_status} {ex_result}")
+        ex_snap = Path(ex_status["worktree_path"] or "")
+        if not ex_snap.is_dir() or not (ex_snap / "keep.txt").is_file():
+            fail(f"folder exclude snapshot missing keep.txt: {ex_status}")
+        if ((ex_snap / "ignored" / "secret.txt").exists()
+                or (ex_snap / "debug.log").exists()):
+            fail(f"folder exclude snapshot contains excluded files: {ex_status}")
+        iso_path = home / "runs" / ex_id / "isolation.json"
+        try:
+            iso = json.loads(iso_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            fail(f"folder exclude isolation.json unreadable: {exc}")
+        if (iso.get("mode") != "copy" or iso.get("exclude") != ["ignored/", "*.log"]
+                or not iso.get("baseline_hash")):
+            fail(f"folder exclude isolation.json unexpected: {iso}")
+        for rel, expected in (("keep.txt", "keep\n"), ("ignored/secret.txt", "secret\n"),
+                              ("debug.log", "debug\n")):
+            src_file = ex_src / rel
+            if not src_file.is_file() or src_file.read_text(encoding="utf-8") != expected:
+                fail(f"folder exclude source changed: {rel}")
+        if (not (ex_snap / "trace.log").is_file()
+                or not (ex_snap / "ignored" / "note.txt").is_file()):
+            fail(f"folder exclude writes missing in snapshot: {ex_status}")
+        if ((ex_src / "trace.log").exists()
+                or (ex_src / "ignored" / "note.txt").exists()):
+            fail("folder exclude task wrote excluded files into source directory")
+        ex_cleanup, _ = run_orch(home, ["task", "cleanup", ex_id])
+        if not ex_cleanup["cleaned"] or ex_snap.exists():
+            fail(f"folder exclude cleanup failed: {ex_cleanup}")
+        print("e2e: folder readonly exclude ok")
 
         group, _ = run_orch(home, [
             "task", "group", "--project", project["id"], "--title", "e2e parallel",

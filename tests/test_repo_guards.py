@@ -425,12 +425,20 @@ class RepoGuardsTest(unittest.TestCase):
         files = _ps_array(script, "fileWhitelist")
         required = _ps_array(script, "requiredFiles")
         self.assertIn("prompts", dirs)
+        self.assertIn("e2e", dirs)
         self.assertIn("CLAUDE.md", files)
         for item in (
             "CLAUDE.md", "docs\\MAIN_AGENT.md",
             "prompts\\mainagent-bootstrap.md", "tests\\test_repo_guards.py",
+            "e2e\\run_e2e.py", "e2e\\e2e_support.py",
         ):
             self.assertIn(item, required)
+        zip_expected = re.search(
+            r"foreach \(\$expected in @\(([\s\S]*?)\)\) \{", script
+        )
+        self.assertIsNotNone(zip_expected)
+        for item in ("$packageName/e2e/run_e2e.py", "$packageName/e2e/e2e_support.py"):
+            self.assertIn(f'"{item}"', zip_expected.group(1))
         readme = _read(ROOT / "README.md")
         adapters = _read(ROOT / "docs" / "ADAPTERS.md")
         examples = sorted((ROOT / "examples" / "agents").glob("*.toml"))

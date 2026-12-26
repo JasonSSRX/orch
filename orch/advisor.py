@@ -169,6 +169,7 @@ def run_subprocess_provider(provider, request_bytes, timeout_ms, max_bytes):
             timeout=timeout_sec,
             env=minimal_env(),
             text=False,
+            max_output_bytes=max(int(max_bytes) + 65536, 65536),
         )
     except OSError as exc:
         raise ProviderFailure("provider_unavailable", str(exc)[:200])

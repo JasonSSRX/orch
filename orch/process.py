@@ -1,6 +1,7 @@
 import ctypes
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -299,6 +300,33 @@ def terminate_process_token(pid, token):
         return False
 
 
+def terminate_process_tree_token(pid, token):
+    """Terminate a verified process and descendants, with a token-safe fallback."""
+    pid = _normalize_pid(pid)
+    if not pid or not token or not process_alive_token(pid, token):
+        return False
+    if os.name != "nt":
+        return terminate_process_token(pid, token)
+    system_root = os.environ.get("SystemRoot", r"C:\Windows")
+    taskkill = os.path.join(system_root, "System32", "taskkill.exe")
+    if not os.path.isfile(taskkill):
+        fallback_root = os.environ.get("SystemRoot")
+        if fallback_root:
+            taskkill = os.path.join(fallback_root, "System32", "taskkill.exe")
+    try:
+        if os.path.isfile(taskkill):
+            proc = subprocess.run(
+                [taskkill, "/PID", str(pid), "/T", "/F"],
+                capture_output=True, timeout=15,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode == 0:
+                return True
+    except Exception:
+        pass
+    return terminate_process_token(pid, token)
+
+
 def kill_tree(pid, token=None, job_name=None):
     pid = _normalize_pid(pid)
     if not pid or pid == os.getpid():
@@ -306,6 +334,8 @@ def kill_tree(pid, token=None, job_name=None):
     if os.name == "nt" and job_name and terminate_job(job_name):
         return True
     if token:
+        if terminate_process_tree_token(pid, token):
+            return True
         return terminate_process_token(pid, token)
     return False
 
@@ -317,6 +347,8 @@ def terminate_worker(task_id, turn_id, worker_pid, worker_token):
     if job_name and terminate_job(job_name):
         return True
     if worker_token:
+        if terminate_process_tree_token(worker_pid, worker_token):
+            return True
         return terminate_process_token(worker_pid, worker_token)
     return False
 
@@ -326,7 +358,7 @@ def terminate_owned(proc, token, job_handle=None):
         return False
     if job_handle and terminate_job_handle(job_handle):
         return True
-    if token and terminate_process_token(proc.pid, token):
+    if token and terminate_process_tree_token(proc.pid, token):
         return True
     if proc.poll() is None:
         try:

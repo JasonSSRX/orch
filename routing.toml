@@ -1,0 +1,16 @@
+version = 1
+
+[routes]
+implement = "codex"
+review = "opencode"
+deep-review = "claude"
+data-review = "trae"
+
+[fallbacks]
+implement = []
+review = []
+deep-review = []
+data-review = []
+
+[capacity]
+enabled = true

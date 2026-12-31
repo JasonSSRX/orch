@@ -8,12 +8,14 @@
 - 为已有编码 agent 提供隔离的本地执行环境：git 独立 worktree、folder 只读快照、只读 fail-closed 校验、清理与 retention。
 - 提供可配置、可扩展且边界清晰的接入层：内置适配器、`generic` 配置型适配器与受版本约束的本地插件适配器。
 - 提供对 MainAgent 友好的规则入口（README 推荐豆包工作、`AGENTS.md` 精简规则、`docs/MAIN_AGENT.md` 完整手册、`prompts/mainagent-bootstrap.md` 可粘贴启用）。
+- 随 orch 发布独立的 `orch-flow` 配套 CLI，提供 precheck、review、显式 dispatch 与受控 land 工作流，不改变 orch 核心调度边界。
 - 保持解压即用、仅标准库运行、数据与用户现有 agent 配置隔离。
 
 ## 非目标
 
 - 不做 GUI、常驻 daemon、跨平台进程层（v0.1 首发仅支持 Windows）。
 - 不做自动合并主分支、自动 push、自动冲突解决、自动修复或模型训练。
+- `orch-flow` 不自动改派显式指定的 agent；`land` 默认 dry-run，显式 `--apply` 只做本地 ff-only 合并，永不 push。
 - 不替代已有编码 agent，不接管其登录、更新、全局配置或凭据。
 - 不修改其他工程、系统/用户 `PATH`、计划任务或启动项。
 - 不发布到 PyPI；发布形态为源码仓库与 Windows 发布 ZIP。

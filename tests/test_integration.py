@@ -166,7 +166,7 @@ class IntegrationTest(unittest.TestCase):
             project = create_project(home, tmp_path, "pnd", "git")
             group, _ = orch_json(home, ["task", "group", "--project", project["id"], "--title", "pending"])
             gid = group["group_id"]
-            prompt = write_file(tmp_path / "p.txt", "MOCK_SLEEP 5\nMOCK_FINAL SLOW\n")
+            prompt = write_file(tmp_path / "p.txt", "MOCK_SLEEP 30\nMOCK_FINAL SLOW\n")
             child, _ = submit(home, project["id"], "slow child", prompt,
                               extra=["--parent-task", gid])
             data, proc = orch_json(home, ["task", "integrate", gid], expect_ok=False)

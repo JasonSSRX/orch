@@ -431,13 +431,21 @@ class RepoGuardsTest(unittest.TestCase):
             "CLAUDE.md", "docs\\MAIN_AGENT.md",
             "prompts\\mainagent-bootstrap.md", "tests\\test_repo_guards.py",
             "e2e\\run_e2e.py", "e2e\\e2e_support.py",
+            "examples\\agents\\workbuddy.toml",
+            "scripts\\run_tests_parallel.py", "prompts\\task-context-packet.md",
+            "tests\\test_run_tests_parallel.py", "tests\\test_mainagent_prompt_contract.py",
         ):
             self.assertIn(item, required)
         zip_expected = re.search(
             r"foreach \(\$expected in @\(([\s\S]*?)\)\) \{", script
         )
         self.assertIsNotNone(zip_expected)
-        for item in ("$packageName/e2e/run_e2e.py", "$packageName/e2e/e2e_support.py"):
+        for item in (
+            "$packageName/e2e/run_e2e.py", "$packageName/e2e/e2e_support.py",
+            "$packageName/examples/agents/workbuddy.toml",
+            "$packageName/scripts/run_tests_parallel.py", "$packageName/prompts/task-context-packet.md",
+            "$packageName/tests/test_run_tests_parallel.py", "$packageName/tests/test_mainagent_prompt_contract.py",
+        ):
             self.assertIn(f'"{item}"', zip_expected.group(1))
         readme = _read(ROOT / "README.md")
         adapters = _read(ROOT / "docs" / "ADAPTERS.md")

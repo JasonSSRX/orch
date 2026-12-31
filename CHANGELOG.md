@@ -2,6 +2,34 @@
 
 本项目的所有重要变更都记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.2.6] - 2026-12-31
+
+### Added
+
+- 新增并行测试 runner `scripts/run_tests_parallel.py`：默认 6 worker、`--workers N` 支持 1–8，时间敏感测试按 ID 独占串行、其余按模块并行，校验 discovery 全集与结构化 worker 报告，内置 1223 秒看门狗、独立 stdio 文件与进程树清理，失败不自动重试；`tests/test_run_tests_parallel.py` 覆盖真实脚本入口与超时/崩溃/诊断等路径。`project_guard.json` 默认测试命令切换为 `python scripts/run_tests_parallel.py`。
+- 新增 `prompts/task-context-packet.md` 七章节任务上下文包模板与 `tests/test_mainagent_prompt_contract.py`，同步 `README.md`、`AGENTS.md`、`CONTRIBUTING.md`、`docs/MAIN_AGENT.md`、`prompts/mainagent-bootstrap.md`：任务 prompt 强制投递、MainAgent 长期记忆唯一主笔、预算检查点/止损、验收时间账与 agent 指针政策。
+- 新增腾讯 WorkBuddy（底层 CodeBuddy Code CLI）的 `workbuddy` generic 示例、适配器文档与静态加载/参数展开测试；示例说明 `codebuddy` / `cbc` 命令、列表权限映射（含 workspace-write 的 `--allowedTools "Bash,Read"`）以及 `session_id_json` + `session_id_regex` 的 JSON 数组兜底、JSON/resume 字段与受限环境变量名。
+- 新增只读 `orch task inbox`，聚合失败任务、group 集成、审查报告与排队容量，支持 `--project`、`--reports-dir`、`--allow-file` 和 JSON/文本输出。命令使用临时稳定快照，不写 home、报告目录或源数据库，不做 reconcile。输出包含脱敏证据、`next_argv`、`next_exec`、`next_command`、`next_env` 与 allow-file 占位符，`next_env` 固定 `ORCH_HOME` 和 `ORCH_CMD`，land 仅提供 preflight 提示。报告、临时 worktree、gate 日志和后续数据库写入由 next 命令负责。路径敏感值会禁用对应 next 执行并追加 `redacted_secret`，`%VAR%` 经 cmd.exe 展开仍是已知限制。
+- 新增 `task watch`，逐行输出普通任务的状态、心跳与终态事件，支持 `--json`（NDJSON）、`--terminal-only`、自定义轮询间隔和超时。
+- `task retry` 可在省略 `--prompt-file` 时安全复用最近一次 submit/continue/retry 的 prompt，并新增只读 `--dry-run` 预检摘要，报告 agent 配置、prompt 哈希、timeout 与阻止原因。
+- 将 `orch-flow` 作为独立配套 CLI 并入仓库与发布包，迁移 precheck、review、dispatch、land、路由配置、E2E 和测试；默认路径改为仓库相对或用户目录并提供环境变量覆盖。`land` 默认 dry-run，显式 `--apply` 只做本地 ff-only 合并且永不 push。
+- `orch-flow dispatch` 增加可选容量感知路由。默认 routing 配置启用 least-pressure 选择，报告包含全局容量摘要、逐候选容量指标和 decision。容量配置或任务快照不可用时 fail-closed 返回 `capacity_unavailable`，显式 agent 继续绕过容量检查。
+- `orch-flow` 的 precheck 与 `land --apply` gate 改为仓库外 detached 隔离 worktree，支持 setup 复用 gate_timeout 的独立预算与日志（最坏 2×），并在所有退出路径复核清理。review、precheck、land 接入经过幂等证据复核的 verified group integration branch 结果。
+- 将配套工具纳入仓库门禁、发布白名单和干净安装验证，并同步使用文档。发布前 `0.2.5` 同版本本地构建仅作未发布预览，不得覆盖已公开的 `dist` 产物。
+
+### Changed
+
+- `task retry` 的 `--prompt-file` 改为可选。省略时严格校验保存 prompt 文件与最新 turn 的 `prompt_sha256`，新增 `prompt_hash_missing`、`prompt_file_missing`、`prompt_invalid`、`prompt_changed` 错误码；真实 payload 增加 `prompt_source` 与 `prompt_sha256`。
+- 拆分 `worker.py` 与 `tasks.py` 的查询、状态辅助到独立模块，并保留原模块导出与测试 patch 兼容性。
+- 启动器对有效路径型 `ORCH_PYTHON` 直接执行，减少一次版本预检。设置 `ORCH_PYTHON` 后无效、旧版或缺失候选均 fail-fast，不回退到 `py -3` 或 `python`。裸命令名先用 `where` 检查。直接使用旧版 `python -m orch` 现在通过 stderr 输出两行友好错误并以退出码 1 结束。
+- 测试 `wait_task` 首轮与周期保留真实 CLI 对账和完整 payload，等待期间使用只读 SQLite 轮询并限制 CLI 回退频率，降低测试等待开销。
+- 全量门禁改为仅在最终 tree 运行一次，同一 tree 复用结果；实现轮只跑定向测试与快速检查 `scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E`。时间抖动时先串行复跑失败 ID 作诊断，串行通过则加入独占清单；独占后仍抖动，或 runner 出现漏测、重复、错误退出码、孤儿进程或卡死时，立即回退 `python -m unittest discover -s tests -v`，不再尝试第二轮并行；runner 自身失败不自动重试。
+- 版本升至 `0.2.6`，同步代码、配置、文档与测试中的当前版本引用；历史 `0.2.5` 及更早条目保留。
+
+### Fixed
+
+- 修复 Windows 非 UTF-8 控制台（如 cp1252）下并行测试 runner 打印非 ASCII 诊断时崩溃，以及 `orch-flow` 测试 fake CLI 输出非 ASCII JSON 时的编码失败；延长 `test_children_not_done_blocks_integrate` 的 mock 运行窗口，避免并行负载下 5 秒时序抖动。
+
 ## [0.2.5] - 2026-12-26
 
 ### Changed

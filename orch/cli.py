@@ -8,10 +8,12 @@ from .advisor_ops import (
     advisor_status, check_provider, export_decisions, list_decisions,
 )
 from .agent_ops import agent_list, agent_probe, agent_smoke, doctor
-from .config import ensure_home, load_config
+from .config import ensure_home, load_config, orch_home
 from .errors import OrchError
+from .inbox_evidence import resolve_reports_dir, validate_allow_file, validate_inbox_arg
+from .inbox_ops import collect_inbox, format_inbox_text, sanitize_inbox_payload
 from .integration import integrate_group
-from .observe_ops import task_logs, wait_task
+from .observe_ops import format_watch_event, task_logs, wait_task, watch_task
 from .projects import (
     add_project, create_project, list_projects, remove_project, update_project,
 )
@@ -106,6 +108,11 @@ def build_parser():
     t_list = task_sub.add_parser("list")
     t_list.add_argument("--project")
     t_list.add_argument("--status")
+    t_inbox = task_sub.add_parser("inbox")
+    t_inbox.add_argument("--project")
+    t_inbox.add_argument("--reports-dir", dest="reports_dir")
+    t_inbox.add_argument("--allow-file", dest="allow_file", default=None)
+    t_inbox.add_argument("--json", action="store_true")
     t_cancel = task_sub.add_parser("cancel")
     t_cancel.add_argument("task_id")
     t_continue = task_sub.add_parser("continue")
@@ -115,14 +122,20 @@ def build_parser():
     t_wait = task_sub.add_parser("wait")
     t_wait.add_argument("task_id")
     t_wait.add_argument("--timeout", default="30m")
+    t_watch = task_sub.add_parser("watch")
+    t_watch.add_argument("task_id")
+    t_watch.add_argument("--interval", default="1s")
+    t_watch.add_argument("--timeout", default="30m")
+    t_watch.add_argument("--terminal-only", dest="terminal_only", action="store_true")
     t_logs = task_sub.add_parser("logs")
     t_logs.add_argument("task_id")
     t_logs.add_argument("--turn", type=int)
     t_logs.add_argument("--tail", type=int, default=100)
     t_retry = task_sub.add_parser("retry")
     t_retry.add_argument("task_id")
-    t_retry.add_argument("--prompt-file", dest="prompt_file", required=True)
+    t_retry.add_argument("--prompt-file", dest="prompt_file")
     t_retry.add_argument("--timeout")
+    t_retry.add_argument("--dry-run", dest="dry_run", action="store_true")
     t_integrate = task_sub.add_parser("integrate")
     t_integrate.add_argument("task_id")
     t_integrate_mode = t_integrate.add_mutually_exclusive_group()
@@ -227,11 +240,36 @@ def print_text(args, payload):
                 print(f"[{key}]")
                 if payload.get(key):
                     print(payload[key])
-        elif sub in ("submit", "continue", "retry"):
+        elif sub in ("submit", "continue"):
             print(
                 f"task={payload['task_id']} turn={payload['turn_id']} "
                 f"status={payload['status']} worker_pid={payload.get('worker_pid')}"
             )
+        elif sub == "retry":
+            if payload.get("dry_run"):
+                print(
+                    f"task={payload.get('task_id')} dry_run=True "
+                    f"status={payload.get('status')} retryable={payload.get('retryable')}"
+                )
+                agent = payload.get("agent") or {}
+                print(
+                    f"agent={agent.get('agent_id')} config_ok={agent.get('config_ok')} "
+                    f"error={agent.get('error_code')}"
+                )
+                if agent.get("warnings"):
+                    print(f"warnings={','.join(str(item) for item in agent['warnings'])}")
+                prompt = payload.get("prompt") or {}
+                print(
+                    f"prompt source={prompt.get('source')} reused={prompt.get('reused')} "
+                    f"sha256={prompt.get('sha256')} error={prompt.get('error_code')}"
+                )
+                for blocker in payload.get("blockers") or []:
+                    print(f"blocker: {blocker.get('code')} — {blocker.get('message')}")
+            else:
+                print(
+                    f"task={payload.get('task_id')} turn={payload.get('turn_id')} "
+                    f"status={payload.get('status')} worker_pid={payload.get('worker_pid')}"
+                )
         elif sub == "group":
             print(f"group={payload['group_id']} status={payload['status']} base_ref={payload['base_ref']}")
         elif sub == "integrate":
@@ -288,6 +326,38 @@ def emit(payload, json_mode, args):
         print_text(args, payload)
 
 
+def _run_inbox(args, json_mode):
+    try:
+        allow_file = validate_allow_file(args.allow_file)
+        validate_inbox_arg(args.project, "--project")
+        validate_inbox_arg(args.reports_dir, "--reports-dir")
+        try:
+            home = orch_home()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise OrchError("inbox_read_failed", f"cannot resolve ORCH_HOME: {exc}") from exc
+        try:
+            cfg = load_config(home)
+        except OrchError:
+            raise
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise OrchError("inbox_read_failed", f"cannot read configuration: {exc}") from exc
+        home_abs = home.expanduser().resolve(strict=False)
+        reports_dir = resolve_reports_dir(args.reports_dir)
+        payload = collect_inbox(
+            home_abs, cfg, project=args.project, reports_dir=reports_dir, allow_file=allow_file,
+        )
+        payload = sanitize_inbox_payload(payload)
+        if json_mode:
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            print(format_inbox_text(payload))
+        return 0
+    except OrchError:
+        raise
+    except Exception as exc:
+        raise OrchError("inbox_read_failed", f"failed to read inbox: {exc}") from exc
+
+
 def main(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
     json_mode = "--json" in raw
@@ -301,14 +371,20 @@ def main(argv=None):
         if args.cmd == "_worker":
             from .worker import worker_main
             return worker_main(args.task_id, args.turn_id)
+        if args.cmd == "task" and args.task_cmd == "inbox":
+            return _run_inbox(args, json_mode)
         home = ensure_home()
         cfg = load_config(home)
         conn = db.connect(home)
-        try:
-            from .orphan_ops import reconcile_orphans
-            reconcile_orphans(conn, home)
-        except Exception:
-            pass
+        skip_reconcile = args.cmd == "task" and (
+            args.task_cmd == "watch" or (args.task_cmd == "retry" and args.dry_run)
+        )
+        if not skip_reconcile:
+            try:
+                from .orphan_ops import reconcile_orphans
+                reconcile_orphans(conn, home)
+            except Exception:
+                pass
         exit_code = 0
         try:
             if args.cmd == "doctor":
@@ -360,6 +436,12 @@ def main(argv=None):
                     payload = continue_task(conn, cfg, home, args)
                 elif sub == "wait":
                     payload = wait_task(conn, cfg, home, args.task_id, args.timeout)
+                elif sub == "watch":
+                    for event in watch_task(
+                        conn, cfg, home, args.task_id, args.interval, args.timeout, args.terminal_only,
+                    ):
+                        print(format_watch_event(event, json_mode), flush=True)
+                    return 0
                 elif sub == "logs":
                     payload = task_logs(
                         conn, cfg, home, args.task_id, turn_no=args.turn, tail=args.tail,

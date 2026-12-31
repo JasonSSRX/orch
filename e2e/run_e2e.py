@@ -171,6 +171,13 @@ def main():
         ])
         if retry_waited["status"] != "done" or "E2E_RETRY_OK" not in retry_waited["final_message"]:
             fail(f"retry did not succeed: {retry_waited}")
+        watched = run_raw(home, ["task", "watch", retry_id, "--json", "--terminal-only", "--timeout", "30s"])
+        lines = watched.stdout.splitlines()
+        if watched.returncode != 0 or len(lines) != 1 or not lines[0].strip():
+            fail("expected one watch event", watched)
+        event = json.loads(lines[0])
+        if event.get("event") != "terminal" or event.get("status") != "done":
+            fail("unexpected watch event", watched)
         retry_status, _ = run_orch(home, ["task", "status", retry_id])
         if (retry_status["turn_count"] != 2 or retry_status["retry_count"] != 1
                 or retry_status["agent_session_id"] == old_session):

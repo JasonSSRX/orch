@@ -15,7 +15,6 @@ from .process import (
     create_job_for_current_process, process_start_token, terminate_owned, worker_job_name,
 )
 from .readonly_ops import finalize_readonly, is_readonly, isolation_mode
-from .scheduling import pick_claim_candidate
 from .security import agent_env, redact
 from .task_ops import owns_turn, reconcile_dead_workers
 from .util import append_text_safe, now_iso, write_text
@@ -26,94 +25,11 @@ from .worker_helpers import (
     sanitize_session_value,
 )
 from .worker_meta import early_failure_meta, ownership_lost_meta, write_meta
+from .worker_state import _finish_db, _try_claim, resolve_kill_protection
 run_git = _util_run_git
-
-
-def _try_claim(conn, cfg, task_id, turn_id):
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        turn = db.fetchone(conn, "SELECT status FROM task_turns WHERE id = ?", (turn_id,))
-        task = db.fetchone(conn, "SELECT status FROM tasks WHERE id = ?", (task_id,))
-        if not turn or not task or turn["status"] != "queued" or task["status"] != "queued":
-            conn.execute("ROLLBACK")
-            return False
-        selected = pick_claim_candidate(conn, cfg)
-        if not selected or selected["task_id"] != task_id or selected["turn_id"] != turn_id:
-            conn.execute("ROLLBACK")
-            return False
-        now = now_iso()
-        token = process_start_token(os.getpid())
-        cur = conn.execute(
-            "UPDATE tasks SET status = 'running', worker_pid = ?, worker_token = ?,"
-            " active_turn_id = ?, agent_pid = NULL, agent_token = NULL, updated_at = ?"
-            " WHERE id = ? AND status = 'queued'",
-            (os.getpid(), token, turn_id, now, task_id),
-        )
-        if cur.rowcount != 1:
-            conn.execute("ROLLBACK")
-            return False
-        cur = conn.execute(
-            "UPDATE task_turns SET status = 'running', started_at = ?"
-            " WHERE id = ? AND status = 'queued'",
-            (now, turn_id),
-        )
-        if cur.rowcount != 1:
-            conn.execute("ROLLBACK")
-            return False
-        conn.execute("COMMIT")
-        return True
-    except Exception:
-        try:
-            conn.execute("ROLLBACK")
-        except Exception:
-            pass
-        raise
-
-def _finish_db(conn, task_id, turn_id, status, exit_code, error_code, session_id, duration_ms):
-    now = now_iso()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        cur = conn.execute(
-            "UPDATE task_turns SET status = ?, exit_code = ?, error_code = ?, session_id = ?,"
-            " duration_ms = ?, finished_at = ? WHERE id = ? AND status = 'running'",
-            (status, exit_code, error_code, session_id, duration_ms, now, turn_id),
-        )
-        if cur.rowcount != 1:
-            conn.execute("ROLLBACK")
-            return False
-        if session_id:
-            cur = conn.execute(
-                "UPDATE tasks SET status = ?, exit_code = ?, error_code = ?, agent_session_id = ?,"
-                " duration_ms = ?, updated_at = ?"
-                " WHERE id = ? AND active_turn_id = ? AND status = 'running'",
-                (status, exit_code, error_code, session_id, duration_ms, now, task_id, turn_id),
-            )
-        else:
-            cur = conn.execute(
-                "UPDATE tasks SET status = ?, exit_code = ?, error_code = ?, duration_ms = ?,"
-                " updated_at = ? WHERE id = ? AND active_turn_id = ? AND status = 'running'",
-                (status, exit_code, error_code, duration_ms, now, task_id, turn_id),
-            )
-        if cur.rowcount != 1:
-            conn.execute("ROLLBACK")
-            return False
-        conn.execute("COMMIT")
-        return True
-    except Exception:
-        try:
-            conn.execute("ROLLBACK")
-        except Exception:
-            pass
-        raise
-
 def _finalize_git(task, run_dir, cfg=None):
     runner = run_git if run_git is not _util_run_git else None
     return git_ops.finalize_git(task, run_dir, cfg, git_runner=runner)
-
-def resolve_kill_protection(os_name, worker_ok, worker_required, agent_ok):
-    if os_name != "nt":
-        return "token"
-    return "job" if ((not worker_required or worker_ok) and agent_ok) else "degraded"
 
 def _execute(conn, cfg, home, task, turn, prompt_text, worker_job_ok=False,
              worker_job_required=False):

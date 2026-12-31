@@ -98,15 +98,86 @@ def write_config(home, text):
 
 
 def wait_task(home, task_id, timeout=40, extra_env=None):
-    deadline = time.time() + timeout
+    if timeout <= 0:
+        raise AssertionError(f"task {task_id} did not reach terminal state: None")
+    deadline = time.monotonic() + timeout
+    data, _ = orch_json(home, ["task", "status", task_id], extra_env=extra_env)
     last = None
-    while time.time() < deadline:
-        data, _ = orch_json(home, ["task", "status", task_id], extra_env=extra_env)
-        last = data
-        if data.get("status") in TERMINAL:
-            return data
-        time.sleep(0.15)
-    raise AssertionError(f"task {task_id} did not reach terminal state: {last}")
+    last = data
+    last_cli_at = time.monotonic()
+    if data.get("status") in TERMINAL:
+        return data
+    if last_cli_at >= deadline:
+        raise AssertionError(f"task {task_id} did not reach terminal state: {last}")
+
+    db_path = None
+    if extra_env and extra_env.get("ORCH_HOME") is not None:
+        db_path = Path(os.path.expanduser(str(extra_env["ORCH_HOME"]))).resolve() / "state.db"
+    elif home is not None:
+        db_path = Path(home) / "state.db"
+
+    def refresh_cli():
+        nonlocal last, last_cli_at
+        payload, _ = orch_json(home, ["task", "status", task_id], extra_env=extra_env)
+        last = payload
+        last_cli_at = time.monotonic()
+        return payload
+
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            if last_cli_at < deadline:
+                payload = refresh_cli()
+                if payload.get("status") in TERMINAL:
+                    return payload
+            raise AssertionError(f"task {task_id} did not reach terminal state: {last}")
+
+        if now - last_cli_at >= 1.0:
+            payload = refresh_cli()
+            if payload.get("status") in TERMINAL:
+                return payload
+            now = time.monotonic()
+            if now >= deadline:
+                raise AssertionError(f"task {task_id} did not reach terminal state: {last}")
+
+        db_status = None
+        db_error = False
+        if db_path is not None:
+            try:
+                db_exists = db_path.exists()
+            except OSError:
+                db_exists = False
+                db_error = True
+            if not db_exists:
+                db_error = True
+            if db_exists:
+                try:
+                    with contextlib.closing(
+                        sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+                    ) as conn:
+                        row = conn.execute(
+                            "SELECT status FROM tasks WHERE id = ?", (task_id,)
+                        ).fetchone()
+                    db_status = row[0] if row else None
+                except (sqlite3.Error, OSError):
+                    db_error = True
+
+        if db_status in TERMINAL:
+            payload = refresh_cli()
+            if payload.get("status") in TERMINAL:
+                return payload
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"task {task_id} did not reach terminal state: {last}")
+        elif db_error and time.monotonic() - last_cli_at >= 0.15:
+            payload = refresh_cli()
+            if payload.get("status") in TERMINAL:
+                return payload
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"task {task_id} did not reach terminal state: {last}")
+
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.05, remaining))
 
 
 def wait_until(predicate, timeout=15, interval=0.1, message="condition"):

@@ -15,7 +15,7 @@ $script:PythonExe = $null
 $script:OriginalLocation = $null
 $script:ExitCode = 0
 $script:Verified = $false
-$script:EnvNames = @("ORCH_HOME", "ORCH_PYTHON", "LOCALAPPDATA", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE")
+$script:EnvNames = @("ORCH_HOME", "ORCH_PYTHON", "LOCALAPPDATA", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "ORCH_FLOW_DIR", "ORCH_FLOW_ROUTING", "ORCH_FLOW_ACCEPT_DIR", "ORCH_CMD")
 $script:EnvBackup = @{}
 
 function Fail([string]$Message) {
@@ -297,6 +297,10 @@ try {
     Remove-Item Env:ORCH_HOME -ErrorAction SilentlyContinue
     Remove-Item Env:ORCH_PYTHON -ErrorAction SilentlyContinue
     Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+    Remove-Item Env:ORCH_FLOW_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:ORCH_FLOW_ROUTING -ErrorAction SilentlyContinue
+    Remove-Item Env:ORCH_FLOW_ACCEPT_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:ORCH_CMD -ErrorAction SilentlyContinue
     $env:PYTHONDONTWRITEBYTECODE = "1"
     $localAppData = Join-Path $script:TempRoot "localappdata"
     New-Item -ItemType Directory -Path $localAppData -Force | Out-Null
@@ -409,6 +413,36 @@ try {
         Fail "packaged e2e failed: rc=$e2eCode stdout=$e2eText stderr=$e2eErrText"
     }
     Write-Host $e2eText
+
+    Write-Step "d1b. packaged orch-flow"
+    $flowE2e = Join-Path $installRoot "e2e\orch_flow_e2e.py"
+    if (-not (Test-Path -LiteralPath $flowE2e -PathType Leaf)) {
+        Fail "packaged e2e\orch_flow_e2e.py is missing"
+    }
+    $flowOut = Join-Path $script:TempRoot "orch-flow-e2e.out"
+    $flowErr = Join-Path $script:TempRoot "orch-flow-e2e.err"
+    & $script:PythonExe $flowE2e 1> $flowOut 2> $flowErr
+    $flowCode = $LASTEXITCODE
+    $flowText = if (Test-Path -LiteralPath $flowOut) { [System.IO.File]::ReadAllText($flowOut, [System.Text.Encoding]::UTF8).Trim() } else { "" }
+    $flowErrText = if (Test-Path -LiteralPath $flowErr) { [System.IO.File]::ReadAllText($flowErr, [System.Text.Encoding]::UTF8).Trim() } else { "" }
+    if ($flowCode -ne 0 -or $flowText -notmatch "(?m)^orch-flow E2E PASSED\s*$") {
+        Fail "packaged orch-flow e2e failed: rc=$flowCode stdout=$flowText stderr=$flowErrText"
+    }
+    $flowCmd = Join-Path $installRoot "bin\orch-flow.cmd"
+    $env:ORCH_PYTHON = $script:PythonExe
+    & $flowCmd --help 1> $flowOut 2> $flowErr
+    if ($LASTEXITCODE -ne 0) {
+        Fail "packaged bin\orch-flow.cmd --help failed: $LASTEXITCODE"
+    }
+    $flowProbe = & $script:PythonExe -c "import json; from orch_flow.common import default_orch_cmd, default_report_dir; print(json.dumps([default_orch_cmd(), str(default_report_dir())]))"
+    if ($LASTEXITCODE -ne 0) {
+        Fail "orch-flow default path probe failed"
+    }
+    $flowDefaults = ConvertFrom-Json -InputObject ($flowProbe -join "`n")
+    if ($flowDefaults[0] -ne $script:OrchCmd -or $flowDefaults[1] -ne (Join-Path $localAppData "orch-flow\reports")) {
+        Fail "orch-flow default paths mismatch: $($flowProbe -join ' ')"
+    }
+    Write-Host "orch-flow E2E, entry help, and default paths ok"
 
     Write-Step "d2. task prune entry point"
     $projectsParent = Join-Path $script:TempRoot "projects"

@@ -1,0 +1,73 @@
+# orch 示例：腾讯 WorkBuddy 的 CodeBuddy Code CLI generic 适配器。
+#
+# `workbuddy` 是 orch 的 agent 名称，不是底层可执行文件名；底层命令是 `codebuddy` 或 `cbc`。
+# CodeBuddy Code 对应 npm 包 `@tencent-ai/codebuddy-code`。orch 不捆绑 CLI 或凭据，
+# 请自行安装 CLI 并完成登录/配置。
+# 使用方法：把本文件复制为 ORCH_HOME/agents/workbuddy.toml。
+# 若 `codebuddy` 不在 PATH，可设置 ORCH_WORKBUDDY_CMD，或直接修改下面的 command。
+# ORCH_GENERIC_CMD 会影响所有 generic agent；ORCH_CODEBUDDY_CMD 对本 id 不生效。
+# full-access/bypassPermissions 会跳过绝大多数审批，deny/ask 规则仍可拦截，但危险命令的交互式确认在 -p 下不生效，不能依赖其兜底。
+# 风险很高，仅限可信或隔离环境使用。示例参数和 JSON 输出字段需用真实登录后的 CLI 版本验证。
+
+id = "workbuddy"
+kind = "generic"
+command = "codebuddy"
+enabled = true
+capabilities = ["exec_json", "resume", "read_only", "workspace_write", "full_access"]
+
+# prompt 只通过 stdin 传入，不进入 argv。
+prompt_mode = "stdin"
+
+# 首轮执行参数；整项 {permission} 会展开为 permission_map 中的列表参数。
+args_new = ["-p", "--output-format", "json", "{permission}"]
+
+# 续聊参数；整项 {permission} 展开为列表参数，{session_id} 替换为上次提取到的会话 id。
+args_resume = [
+  "-p",
+  "--output-format",
+  "json",
+  "{permission}",
+  "--resume",
+  "{session_id}",
+]
+
+# 可用性探测参数。
+probe_args = ["--version"]
+
+# CodeBuddy Code 的 --output-format json 输出整段 JSON：session_id 与最终回答 result。
+output_mode = "json"
+session_id_json = "session_id"
+session_id_regex = '"session_id"\s*:\s*"([^"]+)"'
+final_message_json = "result"
+
+# 子进程只继承最小环境 + 这里列出的变量名（只写变量名，不写值）。
+env_allowlist = [
+  "CODEBUDDY_API_KEY",
+  "CODEBUDDY_AUTH_TOKEN",
+  "CODEBUDDY_BASE_URL",
+  "CODEBUDDY_CONFIG_DIR",
+  "CODEBUDDY_MODEL",
+  "CODEBUDDY_BIG_SLOW_MODEL",
+  "CODEBUDDY_SMALL_FAST_MODEL",
+  "CODEBUDDY_INTERNET_ENVIRONMENT",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "ALL_PROXY",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+]
+
+# 权限映射：headless -p 下 acceptEdits 不会自动放行 Bash，因此 workspace-write
+# 额外预授权 --allowedTools "Bash,Read"。Bash 是广泛授权，不是文件沙箱，仅可信任务使用。
+# plan 会委托给进入 plan 前的模式，直接以 --permission-mode plan 启动时基线通常为 default，
+# 并额外允许写当前会话的计划文件。headless -p 下未预批准的 Bash 和对非计划文件的 Edit
+# 会被拒绝，不能把 plan 当作严格只读保证。full-access/bypassPermissions 会跳过绝大多数审批，
+# deny/ask 规则仍可拦截，但危险命令的交互式确认在 -p 下不生效，不能依赖其兜底。
+# 风险很高，仅限可信或隔离环境使用。JSON 输出字段需用真实登录后的 CLI 版本验证。
+# 注意：TOML 表必须放在文件末尾，之后的键都会属于 permission_map。
+[permission_map]
+read-only = ["--permission-mode", "plan"]
+workspace-write = ["--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read"]
+full-access = ["--permission-mode", "bypassPermissions"]

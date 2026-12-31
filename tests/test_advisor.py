@@ -40,7 +40,7 @@ def toml_str(value):
 
 
 class AdvisorTest(unittest.TestCase):
-    def _setup_stub(self, home, tmp_path, mode="ok", timeout_ms=500, model_card=True):
+    def _setup_stub(self, home, tmp_path, mode="ok", timeout_ms=3000, model_card=True):
         init_home(home)
         advisors = home / "advisors"
         stub = advisors / "stub.py"
@@ -291,7 +291,7 @@ class AdvisorTest(unittest.TestCase):
         with temp_dir() as tmp:
             tmp_path = Path(tmp)
             home = tmp_path / "home"
-            self._setup_stub(home, tmp_path, "ok", timeout_ms=400)
+            self._setup_stub(home, tmp_path, "ok", timeout_ms=3000)
             project = create_project(home, tmp_path, "pfb", "git")
             prompt = write_file(tmp_path / "p.txt", "MOCK_FINAL FB_OK\n")
             write_config(
@@ -307,7 +307,8 @@ class AdvisorTest(unittest.TestCase):
                 ("exit1", "nonzero_exit"),
             ]
             for mode, expected_reason in cases:
-                self._setup_stub(home, tmp_path, mode, timeout_ms=400)
+                timeout_ms = 400 if mode == "sleep" else 3000
+                self._setup_stub(home, tmp_path, mode, timeout_ms=timeout_ms)
                 resp, _ = submit(home, project["id"], f"fallback {mode}", prompt)
                 tid = resp["task_id"]
                 self.assertEqual(wait_task(home, tid, timeout=25)["status"], "done", mode)

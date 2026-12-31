@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Version = "0.2.5",
+    [string]$Version = "0.2.6",
     [string]$OutDir = "",
     [switch]$NoHash
 )
@@ -91,12 +91,12 @@ try {
 
     $dirWhitelist = @(
         "bin", "orch", "tests", "e2e", "scripts", "docs", "examples", "prompts",
-        ".githooks", ".github"
+        ".githooks", ".github", "orch_flow"
     )
     $fileWhitelist = @(
         "LICENSE", "README.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md",
         "pyproject.toml", "project_guard.json", "VISION.md", "AGENTS.md", ".gitignore",
-        "CLAUDE.md"
+        "CLAUDE.md", "routing.toml"
     )
     $requiredFiles = @(
         "LICENSE", "README.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md",
@@ -105,11 +105,20 @@ try {
         "bin\orch.cmd", "orch\__init__.py", "docs\ADAPTERS.md",
         "docs\MAIN_AGENT.md", "prompts\mainagent-bootstrap.md",
         "examples\agents\codex.toml", "examples\agents\generic.toml",
-        "examples\agents\claude.toml",
+        "examples\agents\claude.toml", "examples\agents\workbuddy.toml",
         "e2e\run_e2e.py", "e2e\e2e_support.py", "scripts\check.ps1", "scripts\build_release.ps1",
         "scripts\verify_install.ps1", ".githooks\pre-commit",
         ".github\workflows\ci.yml", ".github\workflows\release.yml",
-        "tests\test_portability.py", "tests\test_repo_guards.py"
+        "tests\test_portability.py", "tests\test_repo_guards.py",
+        "scripts\run_tests_parallel.py", "prompts\task-context-packet.md",
+        "tests\test_run_tests_parallel.py", "tests\test_mainagent_prompt_contract.py",
+        "bin\orch-flow.cmd", "routing.toml", "docs\ORCH_FLOW.md", "e2e\orch_flow_e2e.py",
+        "orch_flow\__init__.py", "orch_flow\__main__.py", "orch_flow\cli.py", "orch_flow\common.py",
+        "orch_flow\land.py", "orch_flow\precheck.py", "orch_flow\review.py", "orch_flow\router.py",
+        "tests\orch_flow_support.py", "tests\test_orch_flow_cli.py", "tests\test_orch_flow_common.py",
+        "tests\test_orch_flow_e2e.py", "tests\test_orch_flow_guards.py", "tests\test_orch_flow_land.py",
+        "tests\test_orch_flow_land_selfguard.py", "tests\test_orch_flow_precheck.py",
+        "tests\test_orch_flow_review.py", "tests\test_orch_flow_router.py"
     )
 
     $script:BlockedSegments = @(
@@ -258,7 +267,34 @@ try {
         "$packageName/README.md",
         "$packageName/e2e/run_e2e.py",
         "$packageName/e2e/e2e_support.py",
-        "$packageName/scripts/verify_install.ps1"
+        "$packageName/examples/agents/workbuddy.toml",
+        "$packageName/scripts/verify_install.ps1",
+        "$packageName/scripts/run_tests_parallel.py",
+        "$packageName/prompts/task-context-packet.md",
+        "$packageName/tests/test_run_tests_parallel.py",
+        "$packageName/tests/test_mainagent_prompt_contract.py",
+        "$packageName/bin/orch-flow.cmd",
+        "$packageName/routing.toml",
+        "$packageName/docs/ORCH_FLOW.md",
+        "$packageName/e2e/orch_flow_e2e.py",
+        "$packageName/orch_flow/__init__.py",
+        "$packageName/orch_flow/__main__.py",
+        "$packageName/orch_flow/cli.py",
+        "$packageName/orch_flow/common.py",
+        "$packageName/orch_flow/land.py",
+        "$packageName/orch_flow/precheck.py",
+        "$packageName/orch_flow/review.py",
+        "$packageName/orch_flow/router.py",
+        "$packageName/tests/orch_flow_support.py",
+        "$packageName/tests/test_orch_flow_cli.py",
+        "$packageName/tests/test_orch_flow_common.py",
+        "$packageName/tests/test_orch_flow_e2e.py",
+        "$packageName/tests/test_orch_flow_guards.py",
+        "$packageName/tests/test_orch_flow_land.py",
+        "$packageName/tests/test_orch_flow_land_selfguard.py",
+        "$packageName/tests/test_orch_flow_precheck.py",
+        "$packageName/tests/test_orch_flow_review.py",
+        "$packageName/tests/test_orch_flow_router.py"
     )) {
         if ($entryNames -notcontains $expected) {
             Throw-ReleaseError "zip is missing expected entry: $expected"

@@ -186,6 +186,19 @@ def _busy(group_id):
     return OrchError("group_busy", f"group is busy: {group_id}")
 
 
+def group_lock_busy(home, group_id):
+    """Check the lock without creating a guard or reclaiming stale owners."""
+    lock_dir = lock_dir_for(home, group_id)
+    if not lock_dir.exists():
+        return False
+    owner = _read_owner(lock_dir)
+    if owner is not None:
+        # A dead owner can be reclaimed even if the lock is fresh.
+        return _owner_alive(owner)
+    age = _lock_age_ms(lock_dir)
+    return age is None or age < FRESH_LOCK_MS
+
+
 def acquire_group_lock(home, group_id, run_id):
     lock_dir = lock_dir_for(home, group_id)
     lock_dir.parent.mkdir(parents=True, exist_ok=True)

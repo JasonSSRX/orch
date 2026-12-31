@@ -13,7 +13,7 @@ orch 通过适配器（adapter）调用编码 agent。当前支持三层适配�
 ## 配置与命令发现
 
 - 默认 `ORCH_HOME`：`ORCH_HOME` 环境变量 → `%LOCALAPPDATA%\orch-data`（`LOCALAPPDATA` 存在时）→ `~/.orch-data`。
-- 首次运行只自动生成 `agents/mock.toml`；`examples/agents/` 目前有 `codex.toml`、`generic.toml` 与 `claude.toml` 三个示例。`codex`、`generic` 与 `claude`（generic 示例）可从该目录复制到 `ORCH_HOME/agents/<id>.toml`；`trae` / `opencode` / `dsh` 是内置 `kind`，没有示例文件，需由用户按字段手工创建 `ORCH_HOME/agents/<id>.toml`（至少包含 `id`、`kind`、`command`、`enabled`、`capabilities`，可选 `env_allowlist`；`dsh` 可用 `permission_map`）。已有 `agents/*.toml` 不覆盖、不迁移。
+- 首次运行只自动生成 `agents/mock.toml`；`examples/agents/` 目前有 `codex.toml`、`generic.toml`、`claude.toml` 与 `workbuddy.toml` 四个示例。`codex`、`generic`、`claude`（generic 示例）与 `workbuddy` 可从该目录复制到 `ORCH_HOME/agents/<id>.toml`；`trae` / `opencode` / `dsh` 是内置 `kind`，没有示例文件，需由用户按字段手工创建 `ORCH_HOME/agents/<id>.toml`（至少包含 `id`、`kind`、`command`、`enabled`、`capabilities`，可选 `env_allowlist`；`dsh` 可用 `permission_map`）。已有 `agents/*.toml` 不覆盖、不迁移。
 - 命令发现（读取配置后解析，不写回配置文件）：
   1. 环境变量 `ORCH_<ID>_CMD`（id 大写，`-`/`.` 转 `_`），再看 `ORCH_<KIND>_CMD`；非空时替换 `command` 的可执行部分（list 替换第 0 项并保留其余参数；str 整体替换）。
   2. 无环境变量覆盖时，若 `command` 第 0 项是裸命令名（不含 `/`、`\`），用 `shutil.which()` 解析为完整路径；解析不到保留原名，不会变成 `config_invalid`。后续由 generic `probe`、或内置/generic 的 `task submit` 预检报 `command_not_found`（本地插件不走该预检）。
@@ -170,6 +170,28 @@ ADAPTER_CLASS = MyCliAdapter
    - orch 不捆绑 Claude Code CLI 与凭据，需用户自行安装并登录/配置 Claude Code CLI。
    - `claude` 不在 `PATH` 时，设置 `ORCH_CLAUDE_CMD` 为完整可执行路径，或修改配置中的 `command`；不会改写配置文件。
    - 示例仅通过静态加载与参数展开测试，未调用真实 `claude` CLI；不同 Claude Code 版本的参数与 JSON 输出字段可能变化，接入后请先运行 `bin\orch.cmd agent probe claude --json`，再用真实小任务（`task submit` + `task wait` / `task result`，以及 `task continue` 验证续聊）确认行为。
+
+## WorkBuddy generic 示例
+
+`examples/agents/workbuddy.toml` 提供腾讯 WorkBuddy 底层 CodeBuddy Code CLI 的 `generic` 适配器示例。`workbuddy` 是 orch 的 agent id 和配置文件名，不是可执行文件名；底层命令是 `codebuddy` 或 `cbc`，对应 npm 包 `@tencent-ai/codebuddy-code`。
+
+1. 安装 CodeBuddy Code CLI 并完成登录/配置由用户负责，orch 不捆绑 CLI 或凭据。复制配置：
+
+   ```powershell
+   Copy-Item examples\agents\workbuddy.toml "$orchHome\agents\workbuddy.toml"
+   ```
+
+   其中 `$orchHome` 的解析方式与上面 codex 示例相同（`ORCH_HOME` → `%LOCALAPPDATA%\orch-data` → `~/.orch-data`）。
+2. 关键字段：`id = "workbuddy"`、`kind = "generic"`、`command = "codebuddy"`、`prompt_mode = "stdin"`、`probe_args = ["--version"]`、`output_mode = "json"`、`session_id_json = "session_id"`、`session_id_regex = '"session_id"\s*:\s*"([^"]+)"'`、`final_message_json = "result"`；能力为 `exec_json`、`resume`、`read_only`、`workspace_write`、`full_access`。
+3. 参数：
+   - `args_new = ["-p", "--output-format", "json", "{permission}"]`
+   - `args_resume = ["-p", "--output-format", "json", "{permission}", "--resume", "{session_id}"]`
+4. 权限映射使用整项列表展开：`read-only = ["--permission-mode", "plan"]`、`workspace-write = ["--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read"]`、`full-access = ["--permission-mode", "bypassPermissions"]`。headless `-p` 下 `acceptEdits` 不会自动放行 Bash，因此 workspace-write 额外用 `--allowedTools "Bash,Read"` 预授权。Bash 是广泛授权，不是文件沙箱，仅可信任务使用。`plan` 会委托给进入 plan 前的模式，直接以 `--permission-mode plan` 启动时基线通常为 `default`，并额外允许写当前会话的计划文件。`-p` 下未预批准的 Bash 和对非计划文件的 Edit 会被拒绝，不能把 `plan` 当作严格只读保证。`full-access`/`bypassPermissions` 会跳过绝大多数审批，`deny`/`ask` 规则仍可拦截，但危险命令的交互式确认在 `-p` 下不生效，不能依赖其兜底。风险很高，仅限可信或隔离环境使用。
+5. `env_allowlist` 只列变量名：`CODEBUDDY_API_KEY`、`CODEBUDDY_AUTH_TOKEN`、`CODEBUDDY_BASE_URL`、`CODEBUDDY_CONFIG_DIR`、`CODEBUDDY_MODEL`、`CODEBUDDY_BIG_SLOW_MODEL`、`CODEBUDDY_SMALL_FAST_MODEL`、`CODEBUDDY_INTERNET_ENVIRONMENT`、`HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`ALL_PROXY`、`SSL_CERT_FILE`、`SSL_CERT_DIR`、`NODE_EXTRA_CA_CERTS`，不写任何值，也不包含 `CODEBUDDY_IS_SANDBOX`。
+6. 命令覆盖与已知限制：
+   - `codebuddy` 不在 `PATH` 时，设置 `ORCH_WORKBUDDY_CMD` 或修改配置中的 `command`。generic 命令发现先看 `ORCH_WORKBUDDY_CMD`，没有时回退到 `ORCH_GENERIC_CMD`；`ORCH_CODEBUDDY_CMD` 对这个 id 不生效，也不会改写配置文件。
+   - orch 不调用 `codebuddy`/`cbc` 的交互终端，只通过 stdin 发送 prompt。`session_id_json` 与 `session_id_regex` 是双保险，兼容对象 JSON 和数组 JSON。示例只测试静态加载、参数展开和解析单测，尚未完成真实 CLI 登录验证。不同 CLI 版本的参数和 JSON 输出字段可能变化。
+7. 验证：先运行 `bin\orch.cmd agent probe workbuddy --json`，再用真实小任务验证 JSON、`resume` 与权限，例如 `task submit` + `task wait` / `task result` 后使用 `task continue`。首次接入必须用真实小任务确认这些行为，不要把示例单测当作真实 CLI 已验证通过。
 
 ## 验证步骤
 

@@ -40,6 +40,7 @@
 - folder 只读快照的 `[folders] exclude` 命中项既不复制，也不进入 hash 基线或 `finalize_readonly` 校验；对这些路径的修改不会触发 `readonly_violation`。`exclude` 只按遍历到的逻辑相对路径/basename 匹配，不识别同一对象的其他路径别名（如指向被排除子树的 junction 或硬链接），因此不得将需要保护的目录或 agent 可写目录配置为排除项，也不要在受保护目录放置指向被排除子树的 junction。
 - folder 快照按目录递归复制/哈希 Windows junction；指向源目录外部的 junction 会被纳入读取/复制范围，不建议在受保护目录放置指向外部或祖先的 junction；检测到目录环会以 `snapshot_failed` 失败。
 - 任务在独立 worktree/分支或目录快照中执行；orch 不自动合并主分支、不自动 push、不自动解决冲突。
+- `orch-flow` 是独立配套 CLI；只有用户显式调用 `land --apply` 才会在本地执行 ff-only 合并与主仓库 gate，所有入口都不会 push。
 - `task cleanup` / `task prune` 不删除 git 分支、`runs/`、`state.db` 行、`agents/` 或 `advisors/`。
 - CLI 启动会以 3600 秒 grace 对账清理无 DB 引用的超龄 prepare 残留，git 孤儿仅删除符合 `task/<id>-*` 的分支。`setup_cmd`、`verify_cmd` 使用 `shell=True`，只能配置可信项目命令。
 - Windows Job Object 不可用或绑定失败时记录 `kill_protection=degraded`，使用绝对路径 `SystemRoot\System32\taskkill.exe /T /F` 并回退 token 校验。token 校验与 taskkill 之间存在理论 PID 复用窗口，因此仅作为降级路径。

@@ -15,6 +15,13 @@
   7. 不泄露密钥、隐私、私有路径；委派/外发前脱敏；公开仓库与发布包不写本机私有路径、运行数据或真实密钥。
   8. 安全边界与用户当前明确指令优先；不自动合并主分支、不自动 push；冲突优先级：用户当前指令 > 项目 AGENTS/禁改清单 > 全局工作守则 > 长期记忆。
 
+## 任务上下文与长期记忆
+
+- 任务 prompt 是上下文的强制投递通道；规则文件是稳定规范的入口，不能假设每个 worker 都会自动读取。可复制的字段模板见 [`prompts/task-context-packet.md`](prompts/task-context-packet.md)。
+- 任务 prompt 必须复述本任务的关键硬约束、允许与禁止范围和验收命令；规则指针只做指针，不复制第二套规则。
+- MainAgent 是长期记忆的唯一主笔。子 Agent 只读现有记忆并在回报中提出候选，不写仓库内长期记忆文件或直接回写长期记忆。
+- 预算耗尽、无效重复或修正后同一失败再次出现时，先停下并报告证据与下一步，不继续消耗预算硬跑。
+
 ## 开工门禁
 
 1. 工作区是干净的 git 仓库，且已有可回退的 baseline commit；`.gitignore` 已排除数据、运行产物、缓存与密钥。
@@ -31,8 +38,16 @@
 - 验收前全量检查：`pwsh -NoProfile -File scripts/check.ps1`
 - 不允许跳过失败的 lint、forbidden-path、文件行数或测试检查。
 - `*.py` 单文件不超过 500 行；不修改 `scripts/check.ps1` 放宽门禁，不删除或跳过失败测试。
+- `orch_flow/` 是独立配套工具，不并入 `orch/` 核心；行为变化同步维护 `tests/test_orch_flow_*.py`、`e2e/orch_flow_e2e.py` 与 `docs/ORCH_FLOW.md`。
 - 仓库守卫由 `tests/test_repo_guards.py` 自动检查（架构边界、文档同步、版本/白名单/链接等），随 `scripts/check.ps1` 执行。
-- 发布相关改动额外运行：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir dist` 与 `pwsh -NoProfile -File scripts/verify_install.ps1 -Package dist\orch-v0.2.5-win64.zip`。
+- 发布相关改动额外运行 `pwsh -NoProfile -File scripts/build_release.ps1 -OutDir <预览目录>` 与 `pwsh -NoProfile -File scripts/verify_install.ps1 -Package <预览目录>\orch-v0.2.6-win64.zip`。发布构建先输出到预览目录，不要覆盖 `dist` 中已有的正式发布产物；正式发布才写入 `dist`。
+
+## 门禁归属与测试运行
+
+- 实现轮只运行任务指定的定向测试和快速检查，不在实现轮运行全量 `scripts/check.ps1`。
+- 全量门禁由验收方在最终提交树运行一次。同一 tree 复用已有完整结果，HEAD 变化不构成重跑理由；tree 发生变化时旧证据作废。
+- `project_guard.json` 的测试命令是 `python scripts/run_tests_parallel.py`。runner 默认 6 个 worker，可用 `--workers N` 设置 1–8 个 worker，失败不自动重试。
+- runner 先逐条串行运行时间敏感测试，再按模块并行运行其余测试，失败不自动重试。时间抖动先串行复跑失败 ID 作诊断，串行通过就把该 ID 加入独占清单；独占后仍抖动，或 runner 出现漏测、重复、错误退出码、孤儿进程或卡死，立即回退为 `python -m unittest discover -s tests -v`，不再尝试第二轮并行。
 
 ## 禁止事项
 

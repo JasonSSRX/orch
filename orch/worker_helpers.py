@@ -7,8 +7,9 @@ from pathlib import Path
 from . import db
 from .errors import OrchError
 from .security import minimal_env, redact
+from .state_machine import transition
 from .adapters.base import SESSION_KEYS, safe_session_id
-from .util import now_iso, run_process, write_text
+from .util import append_text_safe, now_iso, run_process, write_text
 
 LOG_FLUSH_INTERVAL = 0.2
 LOG_FLUSH_THRESHOLD = 64 * 1024
@@ -384,7 +385,14 @@ def fail_worker_error(conn, home, task_id, turn_id, exc, error_code=None):
         turn = db.fetchone(conn, "SELECT * FROM task_turns WHERE id = ?", (turn_id,))
         run_dir = Path(turn["run_dir"]) if turn else Path(home) / "runs" / task_id / "turn_unknown"
         try:
-            write_text(run_dir / "worker.log", summary)
+            path = run_dir / "worker.log"
+            try:
+                current = path.read_text(encoding="utf-8", errors="replace")
+                if current and not current.endswith("\n"):
+                    append_text_safe(path, "")
+            except Exception:
+                pass
+            append_text_safe(path, summary)
         except Exception:
             pass
     except Exception:
@@ -404,17 +412,16 @@ def fail_worker_error(conn, home, task_id, turn_id, exc, error_code=None):
                     or turn["status"] not in ("queued", "running")):
                 conn.execute("ROLLBACK")
                 return
-            cur_turn = conn.execute(
-                "UPDATE task_turns SET status = 'failed', error_code = ?,"
-                " finished_at = ? WHERE id = ? AND status IN ('queued', 'running')",
-                (error_code, now, turn_id),
+            cur_turn = transition(
+                conn, "turn", turn_id, "failed", from_statuses=("queued", "running"),
+                fields={"error_code": error_code, "finished_at": now},
             )
-            cur_task = conn.execute(
-                "UPDATE tasks SET status = 'failed', error_code = ?, updated_at = ?"
-                " WHERE id = ? AND active_turn_id = ? AND status IN ('queued', 'running')",
-                (error_code, now, task_id, turn_id),
+            cur_task = transition(
+                conn, "task", task_id, "failed", from_statuses=("queued", "running"),
+                fields={"error_code": error_code, "updated_at": now},
+                extra_where="active_turn_id = ?", extra_params=(turn_id,),
             )
-            if cur_turn.rowcount != 1 or cur_task.rowcount != 1:
+            if cur_turn != 1 or cur_task != 1:
                 conn.execute("ROLLBACK")
                 return
             conn.execute("COMMIT")

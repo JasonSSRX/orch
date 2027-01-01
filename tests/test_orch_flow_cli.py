@@ -11,8 +11,10 @@ from orch_flow.common import timestamp
 
 class CliTests(unittest.TestCase):
     def test_help_without_command(self):
-        with patch("builtins.print"):
+        with patch("sys.stdout", new_callable=io.StringIO) as captured:
             self.assertEqual(main([]), 2)
+        self.assertIn("orch-flow", captured.getvalue())
+        self.assertIn("precheck", captured.getvalue())
 
     def test_precheck_human_output_includes_gate_status_and_tail(self):
         output = {
@@ -61,6 +63,19 @@ class CliTests(unittest.TestCase):
         rendered = "".join(str(call.args[0]) for call in stdout.write.call_args_list)
         self.assertIn("--apply", rendered)
         self.assertIn("--review-report", rendered)
+        self.assertIn("--precheck-report", rendered)
+
+    def test_reused_gate_human_output_is_marked(self):
+        precheck = {"ok": True, "task_id": "t1", "report_path": "pre.json",
+                    "gate": {"status": "passed", "gate_sec": 2.5, "reused": True}}
+        land = {"ok": True, "task_id": "t1", "applied": True, "report_path": "land.json",
+                "main_gate": {"status": "passed", "reused": True}}
+        with patch("orch_flow.cli.run_precheck", return_value=(0, precheck)), patch("builtins.print") as printer:
+            self.assertEqual(main(["precheck", "t1", "--allow", "a.py"]), 0)
+        self.assertIn("gate: passed (2.5s reused)", "\n".join(str(call.args[0]) for call in printer.call_args_list))
+        with patch("orch_flow.cli.run_land", return_value=(0, land)), patch("builtins.print") as printer:
+            self.assertEqual(main(["land", "t1", "--allow", "a.py", "--precheck-report", "pre.json"]), 0)
+        self.assertIn("main gate: passed (reused)", "\n".join(str(call.args[0]) for call in printer.call_args_list))
 
     def test_land_dispatches_to_runner_and_json_mode(self):
         output = {"ok": True, "task_id": "t1", "applied": False, "report_path": "land.json"}

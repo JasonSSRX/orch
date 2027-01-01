@@ -13,11 +13,139 @@ from unittest.mock import patch
 
 import orch
 import orch_flow
-from orch_flow.common import OrchError, clean_git_env, default_accept_dir, default_orch_cmd, default_report_dir, group_evidence_error, report_directory, run_orch
+from orch_flow.common import (
+    OrchError, annotate_gate_evidence, clean_git_env, default_accept_dir, default_orch_cmd, default_report_dir,
+    group_evidence_error, normalize_repo_path, report_directory, run_orch, sha256_file, sha256_text,
+    validate_gate_evidence,
+)
 from orch_flow.cli import build_parser
 
 
 class CommonDefaultsTest(unittest.TestCase):
+    def _gate_evidence(self, root: Path, *, setup: str = "Write-Output setup") -> tuple[Path, Path, str, dict]:
+        repo = root / "evidence-repo"
+        repo.mkdir()
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+        (repo / "a.txt").write_text("gate evidence\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
+        target = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+        gate_log, setup_log = root / "gate.log", root / "setup.log"
+        gate_log.write_text("verify passed\n", encoding="utf-8")
+        setup_log.write_text("setup passed\n", encoding="utf-8")
+        gate = annotate_gate_evidence({
+            "status": "passed", "gate_exit": 0, "isolated": True, "cleanup_error": None,
+            "setup_status": "passed" if setup.strip() else "skipped",
+            "gate_log": str(gate_log), "setup_log": str(setup_log),
+        }, task_id="t1", project_id="p1", repo_root=repo, target_commit=target,
+            verify_cmd="  Write-Output verify  ", setup_cmd=f" {setup} ")
+        return repo, root / "precheck.json", target, {
+            "task_id": "t1", "target_commit": target, "ok": True, "isolated": True,
+            "cleanup_error": None, "setup_status": gate["setup_status"], "gate": gate,
+        }
+
+    def test_gate_evidence_hashes_and_validates_then_cannot_be_reused_again(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo, report_path, target, report = self._gate_evidence(root)
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            self.assertEqual(report["gate"]["repo_root"], normalize_repo_path(repo))
+            self.assertEqual(report["gate"]["target_commit"], target.lower())
+            self.assertEqual(report["gate"]["verify_cmd_sha256"], sha256_text("Write-Output verify"))
+            self.assertEqual(report["gate"]["gate_log_sha256"], sha256_file(report["gate"]["gate_log"]))
+            reused, error = validate_gate_evidence(
+                report_path, task_id="t1", project_id="p1", repo_root=repo, target_commit=target,
+                verify_cmd="Write-Output verify", setup_cmd="Write-Output setup",
+            )
+            self.assertIsNone(error)
+            self.assertFalse(reused["executed"])
+            self.assertTrue(reused["reused"])
+            self.assertEqual(reused["reused_from"], str(report_path))
+            self.assertNotIn("tail", reused)
+            report["gate"] = reused
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            rejected, reason = validate_gate_evidence(
+                report_path, task_id="t1", project_id="p1", repo_root=repo, target_commit=target,
+                verify_cmd="Write-Output verify", setup_cmd="Write-Output setup",
+            )
+            self.assertIsNone(rejected)
+            self.assertIn("实际执行", reason)
+
+    def test_gate_evidence_rejects_invalid_report_identity_commands_tree_and_logs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo, report_path, target, original = self._gate_evidence(root)
+            cases = (
+                (lambda report: report.update(ok=False), "ok"),
+                (lambda report: report.update(task_id="other"), "task_id"),
+                (lambda report: report.update(target_commit="0" * len(target)), "target_commit"),
+                (lambda report: report["gate"].update(status="failed"), "status"),
+                (lambda report: report["gate"].update(gate_exit=1), "gate_exit"),
+                (lambda report: report.update(isolated=False), "isolated"),
+                (lambda report: report.update(cleanup_error="cleanup"), "cleanup_error"),
+                (lambda report: report.pop("cleanup_error"), "cleanup_error"),
+                (lambda report: report["gate"].pop("cleanup_error"), "cleanup_error"),
+                (lambda report: report["gate"].update(evidence_version=9), "evidence_version"),
+                (lambda report: report["gate"].update(reused_from="older.json"), "reused_from"),
+                (lambda report: report["gate"].update(project_id="other"), "project_id"),
+                (lambda report: report["gate"].update(repo_root=str(root)), "repo_root"),
+                (lambda report: report["gate"].update(tree_oid="0" * 40), "tree_oid"),
+                (lambda report: report["gate"].update(verify_cmd_sha256="bad"), "verify_cmd"),
+                (lambda report: report["gate"].update(setup_cmd_sha256="bad"), "setup_cmd"),
+                (lambda report: report["gate"].update(gate_log_sha256=None), "gate_log_sha256"),
+                (lambda report: report["gate"].update(setup_log_sha256=""), "setup_log_sha256"),
+                (lambda report: report["gate"].update(gate_log=str(root / "missing")), "gate_log"),
+                (lambda report: Path(report["gate"]["gate_log"]).write_text("changed"), "gate_log sha256"),
+                (lambda report: report["gate"].update(setup_log=str(root / "missing-setup")), "setup_log"),
+                (lambda report: Path(report["gate"]["setup_log"]).write_text("changed"), "setup_log sha256"),
+            )
+            for mutate, expected in cases:
+                report = json.loads(json.dumps(original))
+                Path(report["gate"]["gate_log"]).write_text("verify passed\n", encoding="utf-8")
+                Path(report["gate"]["setup_log"]).write_text("setup passed\n", encoding="utf-8")
+                if expected == "gate_log sha256":
+                    Path(report["gate"]["gate_log"]).write_text("changed\n", encoding="utf-8")
+                if expected == "setup_log sha256":
+                    Path(report["gate"]["setup_log"]).write_text("changed\n", encoding="utf-8")
+                mutate(report)
+                report_path.write_text(json.dumps(report), encoding="utf-8")
+                with self.subTest(expected=expected):
+                    reused, reason = validate_gate_evidence(
+                        report_path, task_id="t1", project_id="p1", repo_root=repo, target_commit=target,
+                        verify_cmd="Write-Output verify", setup_cmd="Write-Output setup",
+                    )
+                    self.assertIsNone(reused)
+                    self.assertIn(expected, reason)
+            report_path.write_text("{bad json", encoding="utf-8")
+            reused, reason = validate_gate_evidence(
+                report_path, task_id="t1", project_id="p1", repo_root=repo, target_commit=target,
+                verify_cmd="Write-Output verify", setup_cmd="Write-Output setup",
+            )
+            self.assertIsNone(reused)
+            self.assertIn("校验", reason)
+
+    def test_gate_evidence_accepts_no_setup_only_with_skipped_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo, report_path, target, report = self._gate_evidence(root, setup="")
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            reused, error = validate_gate_evidence(
+                report_path, task_id="t1", project_id="p1", repo_root=repo, target_commit=target,
+                verify_cmd="Write-Output verify", setup_cmd="",
+            )
+            self.assertIsNone(error)
+            self.assertTrue(reused["reused"])
+            report["setup_status"] = "passed"
+            report_path.write_text(json.dumps(report), encoding="utf-8")
+            reused, reason = validate_gate_evidence(
+                report_path, task_id="t1", project_id="p1", repo_root=repo, target_commit=target,
+                verify_cmd="Write-Output verify", setup_cmd="",
+            )
+            self.assertIsNone(reused)
+            self.assertIn("setup_status", reason)
+
     def _group_case(self, temp: str):
         repo = Path(temp) / "repo"
         repo.mkdir()

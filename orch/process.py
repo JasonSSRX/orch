@@ -188,6 +188,12 @@ def process_alive_token(pid, token):
     return current is not None and str(current) == str(token)
 
 
+def process_alive_verified(pid, token):
+    if not token:
+        return False
+    return process_alive_token(pid, token)
+
+
 def worker_job_name(task_id, turn_id):
     if not task_id or not turn_id:
         return None
@@ -240,6 +246,21 @@ def open_job(name):
         return handle or None
     except Exception:
         return None
+
+
+def job_exists(name):
+    if os.name != "nt" or not name:
+        return False
+    handle = open_job(name)
+    if not handle:
+        return False
+    try:
+        return True
+    finally:
+        try:
+            _kernel32().CloseHandle(handle)
+        except Exception:
+            pass
 
 
 def terminate_job(name, exit_code=1):

@@ -43,7 +43,7 @@
 
 ## 测试 runner
 
-默认使用 `python scripts/run_tests_parallel.py`，默认 6 个 worker，可用 `--workers N` 设置 1–8，失败不自动重试。runner 先逐条独占串行运行时间敏感测试，再按模块并行运行其余测试，并按测试 ID 校验结果全集。时间抖动先串行复跑失败 ID 作诊断，串行通过就把该 ID 加入独占清单；独占后仍抖动，或 runner 出现漏测、重复、错误退出码、孤儿进程或卡死时，立即回退到 `python -m unittest discover -s tests -v`，不再尝试第二轮并行。
+默认测试命令已按回退口径切回 `python -m unittest discover -s tests -v`。并行 runner `python scripts/run_tests_parallel.py` 保留为可选工具（默认 6 个 worker，可用 `--workers N` 设置 1–8，失败不自动重试），在时序抖动解决前不再作为默认入口。若重新启用，时间抖动先串行复跑失败 ID 作诊断，串行通过就把该 ID 加入独占清单；独占后仍抖动，或 runner 出现漏测、重复、错误退出码、孤儿进程或卡死时，立即回退到 `python -m unittest discover -s tests -v`，不再尝试第二轮并行。
 
 全量门禁只在定稿 tree 由验收方运行一次，同一 tree 复用结果。worker 看门狗为 1223 秒，来源是当前串行基线；并行门禁没有快于该基线时回退串行。
 

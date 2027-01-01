@@ -176,7 +176,7 @@ class InboxMatrixTest(unittest.TestCase):
             item = next(item for item in payload["items"] if item["task_id"] == "needs")
             self.assertEqual(item["code"], "review_needs_changes")
             self.assertEqual(item["next_argv"][1:3], ["task", "result"])
-            self.assertEqual(item["evidence"], [str(report), str(meta)])
+            self.assertEqual(item["evidence"], [str(report.resolve()), str(meta.resolve())])
 
     def test_review_eligibility_and_capacity_matrix(self):
         with tempfile.TemporaryDirectory() as tmp:

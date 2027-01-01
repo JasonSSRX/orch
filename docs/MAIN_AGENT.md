@@ -80,7 +80,7 @@
 
 ### 并行测试 runner
 
-默认测试命令是 `python scripts/run_tests_parallel.py`。它默认启动 6 个 worker，`--workers N` 的范围是 1–8。时间敏感测试按测试 ID 独占串行运行，其余测试按模块并行运行。worker 结果按测试 ID 汇总，缺失、重复、未知、崩溃、非零退出、启动失败和超时都会使 runner 失败，且不会自动重试。
+默认测试命令已按回退口径切回 `python -m unittest discover -s tests -v`。并行 runner `python scripts/run_tests_parallel.py` 保留为可选工具（默认 6 个 worker，`--workers N` 的范围是 1–8；时间敏感测试按测试 ID 独占串行运行，其余测试按模块并行运行；worker 结果按测试 ID 汇总，缺失、重复、未知、崩溃、非零退出、启动失败和超时都会使 runner 失败，且不会自动重试），在时序抖动解决前不再作为默认入口。
 
 并行时间抖动先用串行命令复跑失败 ID 作诊断，串行通过就把该 ID 加入独占清单。独占后仍抖动，或 runner 出现漏测、重复、错误退出码、孤儿进程或卡死，把 `project_guard.json` 的测试命令立即回退为 `python -m unittest discover -s tests -v`，不再尝试第二轮并行。失败不自动重试。这类回退会产生新 tree，旧门禁证据不能继续复用。
 

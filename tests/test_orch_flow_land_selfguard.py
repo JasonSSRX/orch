@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from orch_flow import land
-from orch_flow.common import group_evidence_error
+from orch_flow.common import annotate_gate_evidence, group_evidence_error
 from orch_flow_support import TempCase, git_run
 
 
@@ -44,12 +44,14 @@ class LandSelfGuardTests(TempCase):
             "accept": accept, "old_head": old_head, "target": target,
         }
 
-    def _args(self, case: dict, apply: bool = False) -> SimpleNamespace:
-        return SimpleNamespace(
+    def _args(self, case: dict, apply: bool = False, **changes) -> SimpleNamespace:
+        values = dict(
             task_id="t1", allow=["a.py"], allow_file=[], no_scope_check=False,
             review_report=None, accept_dir=str(case["accept"]), plan="plan.md",
-            gate_timeout=5, apply=apply, report_dir=str(case["reports"]),
+            gate_timeout=5, apply=apply, report_dir=str(case["reports"]), precheck_report=None,
         )
+        values.update(changes)
+        return SimpleNamespace(**values)
 
     def _group_case(self, name: str) -> dict:
         case = self._case(name)
@@ -67,7 +69,7 @@ class LandSelfGuardTests(TempCase):
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
         return case
 
-    def _run(self, case: dict, *, apply: bool, code_root: Path | None = None, cleanup_exc: Exception | None = None, gate_result: dict | None = None):
+    def _run(self, case: dict, *, apply: bool, code_root: Path | None = None, cleanup_exc: Exception | None = None, gate_result: dict | None = None, precheck_report: Path | None = None):
         status = {
             "project_id": "p1", "status": "done", "branch": "feature",
             "worktree_path": str(case["worktree"]), "title": "land task",
@@ -94,7 +96,8 @@ class LandSelfGuardTests(TempCase):
                 return {"cleaned": True}
             raise AssertionError(command)
 
-        precheck = {"ok": True, "report_path": str(case["root"] / "pre.json"), "gate": {"status": "passed"}}
+        report_path = precheck_report or case["root"] / "pre.json"
+        precheck = {"ok": True, "report_path": str(report_path), "gate": {"status": "passed"}}
         gate = gate_result or {"status": "passed", "gate_exit": 0, "gate_sec": 0.1, "gate_log": "main.log"}
         def run_gate(*args, **kwargs):
             gate_calls.append((args, kwargs))
@@ -110,8 +113,23 @@ class LandSelfGuardTests(TempCase):
         with ExitStack() as stack:
             for item in patches:
                 stack.enter_context(item)
-            code, output = land.run_land(self._args(case, apply=apply))
+            code, output = land.run_land(self._args(case, apply=apply, precheck_report=str(precheck_report) if precheck_report else None))
         return code, output, orch_calls, gate_calls
+
+    def _gate_report(self, case: dict) -> Path:
+        log = case["root"] / "worktree-gate.log"
+        log.write_text("passed\n", encoding="utf-8")
+        gate = annotate_gate_evidence({
+            "status": "passed", "gate_exit": 0, "gate_sec": 0.25, "isolated": True,
+            "cleanup_error": None, "setup_status": "skipped", "gate_log": str(log),
+        }, task_id="t1", project_id="p1", repo_root=case["repo"], target_commit=case["target"],
+            verify_cmd="echo gate", setup_cmd="")
+        path = case["root"] / "pre.json"
+        path.write_text(json.dumps({
+            "ok": True, "task_id": "t1", "target_commit": case["target"], "isolated": True,
+            "cleanup_error": None, "setup_status": "skipped", "gate": gate,
+        }), encoding="utf-8")
+        return path
 
     def test_current_code_root_uses_imported_land_path(self):
         self.assertEqual(land._current_code_root(), Path(land.__file__).resolve().parents[1])
@@ -168,6 +186,43 @@ class LandSelfGuardTests(TempCase):
         self.assertFalse(output["cleanup"]["skipped"])
         self.assertIsNone(output["cleanup"]["reason"])
         self.assertTrue(Path(output["accept_path"]).is_file())
+
+    def test_apply_reuses_valid_precheck_gate_evidence(self):
+        case = self._case("reuse")
+        evidence = self._gate_report(case)
+        code, output, orch_calls, gate_calls = self._run(
+            case, apply=True, code_root=case["root"] / "other", precheck_report=evidence,
+        )
+        self.assertEqual(code, 0)
+        self.assertTrue(output["main_gate"]["reused"])
+        self.assertFalse(output["main_gate"]["executed"])
+        self.assertEqual(output["main_gate"]["reused_from"], str(evidence))
+        self.assertTrue(output["checks"]["main_gate_reused"])
+        self.assertEqual(gate_calls, [])
+        self.assertTrue(any(command[:2] == ["task", "cleanup"] for command in orch_calls))
+        accept = Path(output["accept_path"]).read_text(encoding="utf-8")
+        self.assertIn("复用 precheck 证据", accept)
+        self.assertIn(str(evidence), accept)
+        self.assertIn(str(case["root"] / "worktree-gate.log"), accept)
+
+    def test_invalid_explicit_precheck_evidence_stops_before_merge(self):
+        case = self._case("invalid-evidence")
+        invalid = case["root"] / "invalid.json"
+        invalid.write_text("{}", encoding="utf-8")
+        args = self._args(case, apply=True, precheck_report=str(invalid))
+        precheck = {"ok": False, "report_path": str(case["root"] / "land-pre.json"),
+                    "failures": [{"check": "gate_evidence_invalid", "message": "报告无效"}],
+                    "gate": {"status": "skipped", "reason": "gate_evidence_invalid"}}
+        with patch("orch_flow.land.run_precheck", return_value=(1, precheck)), patch("orch_flow.land.run_orch") as orch:
+            code, output = land.run_land(args)
+        self.assertEqual(code, 1)
+        self.assertEqual(output["stage"], "precheck")
+        self.assertTrue(output["error"].startswith("gate_evidence_invalid:"))
+        self.assertEqual(self._git_head(case), case["old_head"])
+        orch.assert_not_called()
+
+    def _git_head(self, case: dict) -> str:
+        return git_run(case["repo"], "rev-parse", "HEAD")
 
     def test_cleanup_exception_is_non_blocking_and_written_to_accept(self):
         case = self._case("cleanup-error")

@@ -21,6 +21,6 @@
     ".env"
   ],
   "lint_command": "python -m compileall -q orch orch_flow tests e2e",
-  "test_command": "python scripts/run_tests_parallel.py",
+  "test_command": "python -m unittest discover -s tests -v",
   "e2e_command": "python e2e/run_e2e.py"
 }

@@ -109,7 +109,7 @@ def main() -> int:
         default_env = env.copy()
         default_env.pop("ORCH_PYTHON", None)
         default_help_run = invoke("--help", invoke_env=default_env)
-        pre_run = invoke("precheck", "t1", "--no-scope-check", "--no-gate", "--json")
+        pre_run = invoke("precheck", "t1", "--no-scope-check", "--json")
         review_run = invoke("review", "t1", "--no-wait", "--json")
         invalid_run = invoke("precheck", "t1", "--no-gate")
         failed_precheck_run = invoke("precheck", "tfail", "--allow", ".keep", "--no-gate", "--json")
@@ -119,20 +119,22 @@ def main() -> int:
         explicit_log_offset = len(fake_log.read_text(encoding="utf-8").splitlines())
         dispatch_explicit_run = invoke("dispatch", "--project", "p1", "--title", "dispatch explicit", "--permission", "workspace-write", "--prompt-file", str(prompt), "--kind", "review", "--agent", "claude", "--routing-file", str(temp / "missing-routing.toml"), "--json")
         explicit_log_end = len(fake_log.read_text(encoding="utf-8").splitlines())
-        land_dry_run = invoke("land", "t1", "--allow", ".keep", "--json")
+        pre_payload = json.loads(pre_run.stdout) if pre_run.returncode == 0 else {}
+        land_dry_run = invoke("land", "t1", "--allow", ".keep", "--precheck-report", pre_payload.get("report_path", "missing.json"), "--json")
+        land_apply_run = invoke("land", "t1", "--allow", ".keep", "--precheck-report", pre_payload.get("report_path", "missing.json"), "--apply", "--json")
         if (help_run.returncode != 0 or default_help_run.returncode != 0 or pre_run.returncode != 0
                 or review_run.returncode != 0 or invalid_run.returncode != 2 or failed_precheck_run.returncode != 1 or group_reject_run.returncode != 1
                 or dispatch_dry_run.returncode != 0 or dispatch_auto_run.returncode != 0 or dispatch_explicit_run.returncode != 0
-                or land_dry_run.returncode != 0):
-            print(f"exit codes: help={help_run.returncode} default_help={default_help_run.returncode} precheck={pre_run.returncode} review={review_run.returncode} invalid={invalid_run.returncode} failed_precheck={failed_precheck_run.returncode} dispatch_dry={dispatch_dry_run.returncode} dispatch_auto={dispatch_auto_run.returncode} dispatch_explicit={dispatch_explicit_run.returncode} land={land_dry_run.returncode}")
-            print(help_run.stdout + help_run.stderr + default_help_run.stdout + default_help_run.stderr + pre_run.stdout + pre_run.stderr + review_run.stdout + review_run.stderr + invalid_run.stdout + invalid_run.stderr + failed_precheck_run.stdout + failed_precheck_run.stderr + dispatch_dry_run.stdout + dispatch_dry_run.stderr + dispatch_auto_run.stdout + dispatch_auto_run.stderr + dispatch_explicit_run.stdout + dispatch_explicit_run.stderr + land_dry_run.stdout + land_dry_run.stderr)
+                or land_dry_run.returncode != 0 or land_apply_run.returncode != 0):
+            print(f"exit codes: help={help_run.returncode} default_help={default_help_run.returncode} precheck={pre_run.returncode} review={review_run.returncode} invalid={invalid_run.returncode} failed_precheck={failed_precheck_run.returncode} dispatch_dry={dispatch_dry_run.returncode} dispatch_auto={dispatch_auto_run.returncode} dispatch_explicit={dispatch_explicit_run.returncode} land_dry={land_dry_run.returncode} land_apply={land_apply_run.returncode}")
+            print(help_run.stdout + help_run.stderr + default_help_run.stdout + default_help_run.stderr + pre_run.stdout + pre_run.stderr + review_run.stdout + review_run.stderr + invalid_run.stdout + invalid_run.stderr + failed_precheck_run.stdout + failed_precheck_run.stderr + dispatch_dry_run.stdout + dispatch_dry_run.stderr + dispatch_auto_run.stdout + dispatch_auto_run.stderr + dispatch_explicit_run.stdout + dispatch_explicit_run.stderr + land_dry_run.stdout + land_dry_run.stderr + land_apply_run.stdout + land_apply_run.stderr)
         else:
-            json.loads(pre_run.stdout)
             json.loads(review_run.stdout)
             dry_payload = json.loads(dispatch_dry_run.stdout)
             auto_payload = json.loads(dispatch_auto_run.stdout)
             explicit_payload = json.loads(dispatch_explicit_run.stdout)
             land_payload = json.loads(land_dry_run.stdout)
+            apply_payload = json.loads(land_apply_run.stdout)
             group_payload = json.loads(group_reject_run.stdout)
             worktrees = subprocess.run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
             clean_status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
@@ -141,6 +143,8 @@ def main() -> int:
             dry_selected = dry_payload["capacity"]["selected"]
             explicit_records = fake_log.read_text(encoding="utf-8").splitlines()[explicit_log_offset:explicit_log_end]
             explicit_submits = [line for line in explicit_records if line.startswith("task submit --project p1 --title dispatch explicit ")]
+            gate_logs = list((temp / "reports").glob("*_gate.log"))
+            maingate_logs = list((temp / "reports").glob("*_maingate.log"))
             if (dry_payload["dry_run"] and dry_payload["task_id"] is None
                     and dry_payload["capacity_policy"] == "least_pressure"
                     and dry_selected == {"agent": "codex", "route_index": 0, "running": 0, "queued": 0, "limit": 2, "free_slots": 2, "full": False, "pressure": 0}
@@ -154,12 +158,15 @@ def main() -> int:
                     and len(explicit_records) == 1
                     and not any("task list --status running" in line or "task list --status queued" in line or line.startswith("agent list") or line.startswith("agent probe ") for line in explicit_records)
                     and land_payload["dry_run"]
-                    and land_payload["would_merge"] and not land_payload["applied"] and final_head == base
+                    and land_payload["would_merge"] and not land_payload["applied"]
+                    and apply_payload["applied"] and apply_payload["main_gate"]["reused"]
+                    and apply_payload["checks"]["main_gate_reused"] and final_head == target
+                    and len(gate_logs) == 1 and not maingate_logs
                     and "orch-gate-" not in worktrees and not clean_status and any(item.get("check") == "group_not_verified" for item in group_payload.get("failures", []))):
                 exit_code = 0
             else:
-                print("dispatch payload mismatch")
-                print(dispatch_dry_run.stdout + dispatch_auto_run.stdout + dispatch_explicit_run.stdout)
+                print("orch-flow payload mismatch")
+                print(dispatch_dry_run.stdout + dispatch_auto_run.stdout + dispatch_explicit_run.stdout + land_dry_run.stdout + land_apply_run.stdout)
     finally:
         cleanup_error = None
 

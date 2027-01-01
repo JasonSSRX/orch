@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import shutil
@@ -37,6 +38,7 @@ DEFAULT_CONFIG = {
         "setup_sec": 600,
         "verify_sec": 1200,
         "queue_poll_sec": 0.2,
+        "queue_wait_sec": 0,
     },
     "advisor": {
         "provider": "rule",
@@ -67,6 +69,7 @@ task_sec = 1800
 setup_sec = 600
 verify_sec = 1200
 queue_poll_sec = 0.2
+queue_wait_sec = 0
 
 [advisor]
 provider = "rule"
@@ -215,6 +218,15 @@ def _validate_config(cfg):
     poll = timeouts.get("queue_poll_sec")
     if not _is_number(poll) or poll <= 0:
         _config_error("timeouts.queue_poll_sec", "must be a number > 0")
+    queue_wait = timeouts.get("queue_wait_sec", 0)
+    if not _is_number(queue_wait):
+        _config_error("timeouts.queue_wait_sec", "must be a finite number >= 0")
+    try:
+        queue_wait_value = float(queue_wait)
+    except (OverflowError, TypeError, ValueError):
+        _config_error("timeouts.queue_wait_sec", "must be a finite number >= 0")
+    if not math.isfinite(queue_wait_value) or queue_wait_value < 0:
+        _config_error("timeouts.queue_wait_sec", "must be a finite number >= 0")
     advisor = cfg.get("advisor")
     if not isinstance(advisor, dict):
         _config_error("advisor", "must be a table")

@@ -114,8 +114,9 @@ class InboxEvidenceTest(unittest.TestCase):
             path = Path(tmp) / "allow.txt"
             path.write_text("allow", encoding="utf-8")
             real_stat = os.stat
+            expected = str(path.resolve())
             with patch("orch.inbox_evidence.os.stat", wraps=real_stat) as checked:
-                self.assertEqual(validate_allow_file(str(path)), str(path.absolute()))
+                self.assertEqual(validate_allow_file(str(path)), expected)
             self.assertEqual(checked.call_count, 1)
             with patch("orch.inbox_evidence.os.stat", return_value=SimpleNamespace(st_mode=stat.S_IFDIR)):
                 with self.assertRaises(OrchError) as caught:

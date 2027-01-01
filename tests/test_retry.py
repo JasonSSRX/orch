@@ -1,5 +1,6 @@
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -8,7 +9,7 @@ from helpers import (
     create_project, execute_sql, orch_json, query_rows, submit, temp_dir, wait_task,
     write_file,
 )
-from orch import db
+from orch import advisor, db
 from orch.config import load_config
 from orch.errors import OrchError
 from orch.retry_ops import retry_task
@@ -355,6 +356,91 @@ class RetryTest(unittest.TestCase):
                 expect_ok=False,
             )
             self.assertEqual(data["error"]["code"], "group_closed")
+
+    def test_retry_turn_no_drift_reevaluates_once_and_registers_only_new_turn(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home, _project, tid = self._failed_mockx_task(tmp_path, "retryturndrift")
+            cfg = load_config(home)
+            p2 = write_file(tmp_path / "p2.md", "MOCK_FINAL RETRY\n")
+            calls = []
+            def fake_eval(conn, cfg_, home_, task, turn, project_, prompt_text, explicit_timeout):
+                decision = advisor.prepare_decision(
+                    conn, cfg_, home_, task, turn, project_, prompt_text, explicit_timeout,
+                )
+                calls.append(turn["turn_no"])
+                if len(calls) == 1:
+                    execute_sql(
+                        home,
+                        "INSERT INTO task_turns (id, task_id, turn_no, run_dir, status,"
+                        " created_at) VALUES (?, ?, 2, ?, 'done', ?)",
+                        ("turn_ext_2", tid, str(home / "runs" / tid / "turn_2"),
+                         "2027-01-01T00:00:00Z"),
+                    )
+                return decision
+            with closing(db.connect(home)) as conn, \
+                    mock.patch("orch.retry_ops._advisor_evaluate", side_effect=fake_eval), \
+                    mock.patch("orch.retry_ops.spawn_worker", return_value=4242), \
+                    mock.patch("orch.retry_ops.process_start_token", return_value="tok"):
+                payload = retry_task(
+                    conn, cfg, home,
+                    SimpleNamespace(task_id=tid, prompt_file=str(p2), timeout=None),
+                )
+            self.assertEqual(calls, [2, 3])
+            self.assertEqual(payload["turn_no"], 3)
+            turns = query_rows(
+                home,
+                "SELECT turn_no, id FROM task_turns WHERE task_id = ? ORDER BY turn_no",
+                (tid,),
+            )
+            self.assertEqual([t["turn_no"] for t in turns], [1, 2, 3])
+            self.assertEqual(turns[-1]["id"], payload["turn_id"])
+            self.assertNotEqual(turns[1]["id"], payload["turn_id"])
+            decisions = query_rows(
+                home,
+                "SELECT attempt FROM advisor_decisions WHERE task_id = ? ORDER BY attempt",
+                (tid,),
+            )
+            self.assertEqual([d["attempt"] for d in decisions], [1, 3])
+            self.assertFalse((home / "runs" / tid / "turn_2").exists())
+            self.assertTrue((home / "runs" / tid / "turn_3").is_dir())
+
+    def test_retry_persist_decision_failure_leaves_no_residue(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home, _project, tid = self._failed_mockx_task(tmp_path, "retrypersist")
+            cfg = load_config(home)
+            before = self._snapshot_task_state(home, tid)
+            before_decisions = query_rows(
+                home,
+                "SELECT * FROM advisor_decisions WHERE task_id = ? ORDER BY id",
+                (tid,),
+            )
+            original = advisor.persist_decision
+            def persist_then_raise(*args, **kwargs):
+                original(*args, **kwargs)
+                raise RuntimeError("persist boom")
+            with closing(db.connect(home)) as conn, \
+                    mock.patch("orch.advisor.persist_decision", side_effect=persist_then_raise), \
+                    mock.patch("orch.retry_ops.spawn_worker", return_value=4242), \
+                    mock.patch("orch.retry_ops.process_start_token", return_value="tok"):
+                with self.assertRaises(OrchError) as raised:
+                    retry_task(
+                        conn, cfg, home,
+                        SimpleNamespace(task_id=tid, prompt_file=None, timeout=None),
+                    )
+                self.assertEqual(raised.exception.code, "worker_spawn_failed")
+                self.assertFalse(conn.in_transaction)
+            self.assertEqual(self._snapshot_task_state(home, tid), before)
+            self.assertEqual(
+                query_rows(
+                    home,
+                    "SELECT * FROM advisor_decisions WHERE task_id = ? ORDER BY id",
+                    (tid,),
+                ),
+                before_decisions,
+            )
+            self.assertFalse((home / "runs" / tid / "turn_2").exists())
 
 
 if __name__ == "__main__":

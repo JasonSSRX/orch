@@ -13,7 +13,8 @@ import tempfile
 import time
 from typing import Any
 
-from .common import (FlowError, clean_git_env, group_evidence_error, normalize_files, normalize_path,
+from .common import (FlowError, annotate_gate_evidence, clean_git_env, group_evidence_error, normalize_files, normalize_path,
+                     validate_gate_evidence,
                      report_directory, run_orch, subject_kind, tail_lines, timestamp, truncate, unwrap, write_json)
 
 
@@ -304,6 +305,7 @@ def _branch_target(repo: Path | None, branch: str) -> tuple[str | None, dict[str
 
 def run_precheck(args: Any) -> tuple[int, dict[str, Any]]:
     task_id = str(args.task_id)
+    precheck_report = getattr(args, "precheck_report", None)
     patterns = [str(item) for item in (args.allow or [])]
     for path in args.allow_file or []:
         patterns.extend(_read_allow_file(path))
@@ -369,6 +371,7 @@ def run_precheck(args: Any) -> tuple[int, dict[str, Any]]:
     if cleaned is None:
         cleaned = result.get("worktree_cleaned")
     verify_cmd = str(project.get("verify_cmd") or "").strip()
+    setup_cmd = str(project.get("setup_cmd") or "").strip()
     target_commit: str | None = None
     if evidence_error:
         gate = {"status": "skipped", "gate_status": "skipped", "reason": "group_evidence_failed", "isolated": False}
@@ -378,6 +381,34 @@ def run_precheck(args: Any) -> tuple[int, dict[str, Any]]:
     elif not verify_cmd:
         gate = {"status": "skipped_no_verify_cmd", "gate_status": "skipped_no_verify_cmd"}
         warnings.append("项目未配置 verify_cmd，跳过 gate")
+        if precheck_report is not None:
+            failure = "项目未配置 verify_cmd，不能复用 gate 证据"
+            failures.append({"check": "gate_evidence_invalid", "message": failure})
+            gate.update({"status": "skipped", "gate_status": "skipped", "reason": "gate_evidence_invalid"})
+    elif precheck_report is not None:
+        target_commit, branch_failure = _branch_target(project_root or worktree, branch)
+        if branch_failure:
+            failures.append(branch_failure)
+            gate = {"status": "skipped", "gate_status": "skipped", "reason": branch_failure["check"],
+                    "target_commit": target_commit, "isolated": False}
+        else:
+            gate, evidence_error = validate_gate_evidence(
+                precheck_report, task_id=task_id, project_id=project_id,
+                repo_root=project_root or worktree, target_commit=target_commit or branch,
+                verify_cmd=verify_cmd, setup_cmd=setup_cmd,
+            )
+            if evidence_error:
+                failures.append({"check": "gate_evidence_invalid", "message": evidence_error})
+                gate = {"status": "skipped", "gate_status": "skipped", "reason": "gate_evidence_invalid",
+                        "target_commit": target_commit, "isolated": False}
+            else:
+                gate["gate_status"] = "passed"
+            if worktree is None or not worktree.is_dir() or bool(cleaned):
+                failures.append({"check": "worktree_missing", "message": "gate 需要的 worktree 不存在或已清理"})
+            else:
+                code, dirty, error = _git_command(worktree, "--no-optional-locks", "status", "--porcelain")
+                if code != 0 or dirty:
+                    failures.append({"check": "worktree_dirty", "message": error or "worktree 有未提交改动"})
     elif worktree is None or not worktree.is_dir() or bool(cleaned):
         gate = {"status": "skipped", "gate_status": "skipped", "reason": "worktree_missing"}
         failures.append({"check": "worktree_missing", "message": "gate 需要的 worktree 不存在或已清理"})
@@ -396,15 +427,22 @@ def run_precheck(args: Any) -> tuple[int, dict[str, Any]]:
                 setup_log = log_path.with_name(log_path.stem + "_setup" + log_path.suffix)
                 try:
                     gate = run_isolated_gate(project_root or worktree, target_commit or branch, verify_cmd, int(args.gate_timeout), log_path,
-                                             setup_cmd=str(project.get("setup_cmd") or ""), setup_log_path=setup_log, task_worktree=worktree)
+                                             setup_cmd=setup_cmd, setup_log_path=setup_log, task_worktree=worktree)
                 except Exception as exc:
                     gate = _isolated_failure(log_path, str(exc), commit=target_commit)
                     gate.update({"gate_status": "failed", "isolated": True, "setup_log": str(setup_log)})
                 gate["gate_status"] = gate.get("status")
-                if gate.get("status") in {"failed", "timeout"}: failures.append({"check": "gate", "message": f"gate {gate['status']}"})
+                if gate.get("status") == "passed":
+                    gate = annotate_gate_evidence(
+                        gate, task_id=task_id, project_id=project_id, repo_root=project_root or worktree,
+                        target_commit=target_commit or branch, verify_cmd=verify_cmd, setup_cmd=setup_cmd,
+                    )
+                if gate.get("status") in {"failed", "timeout"}:
+                    failures.append({"check": "gate", "message": f"gate {gate['status']}"})
     report_path = report_dir / f"{task_id}_precheck_{timestamp()}.json"
     report = {
-        "task_id": task_id, "input": {"allow": patterns, "allow_file": args.allow_file or [], "no_gate": bool(args.no_gate), "no_scope_check": bool(args.no_scope_check), "gate_timeout": args.gate_timeout},
+        "task_id": task_id, "input": {"allow": patterns, "allow_file": args.allow_file or [], "precheck_report": str(precheck_report) if precheck_report is not None else None,
+                                         "no_gate": bool(args.no_gate), "no_scope_check": bool(args.no_scope_check), "gate_timeout": args.gate_timeout},
         "status": status, "result": {"changed_files": changed, "diff_stat": truncate(result.get("diff_stat"), 2000), "diff_path": result.get("diff_path"), "result_path": result.get("result_path"), "final_message": truncate(result.get("final_message"), 1000)},
         "git": {"base_commit": base, "branch": branch, "files": git_files, "error": git_error},
         "subject_kind": kind, "target_commit": target_commit, "failures": failures, "warnings": warnings,

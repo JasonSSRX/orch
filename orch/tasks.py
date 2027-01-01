@@ -16,8 +16,10 @@ from .prompt_ops import (
 from .readonly_ops import prepare_folder_isolation, prepare_isolation
 from .orphan_ops import cleanup_prepare_failure, clear_prepare_marker, write_prepare_marker
 from .security import redact
+from .state_machine import transition
 from .util import cleanup_run_dir, load_json, new_id, now_iso, parse_duration, rmtree_readonly
 from .projects import get_project
+from .registration import make_registration_snapshot, snapshots_match
 from .task_support import (
     CAPABILITY_FOR, CLOSED_GROUP_STATUSES, TERMINAL_STATUSES,
     _ensure_agent_command, _resolve_base_commit, _validate_agent_permission,
@@ -30,8 +32,13 @@ def _exc_summary(exc):
 
 
 def _advisor_evaluate(conn, cfg, home, task, turn, project, prompt_text, explicit_timeout):
-    from .advisor import evaluate_decision
-    return evaluate_decision(conn, cfg, home, task, turn, project, prompt_text, explicit_timeout)
+    from .advisor import prepare_decision
+    return prepare_decision(conn, cfg, home, task, turn, project, prompt_text, explicit_timeout)
+
+
+def _persist_decision(conn, home, prepared):
+    from .advisor import persist_decision
+    return persist_decision(conn, home, prepared)
 
 
 def submit_task(conn, cfg, home, args):
@@ -125,8 +132,23 @@ def submit_task(conn, cfg, home, args):
         try:
             run_dir = _turn_run_dir(home, task_id, 1)
             run_dir, turn_prompt_path = _prepare_turn_files(home, task_id, 1, prompt_text)
+            stage = "advisor"
+            draft = {
+                "id": task_id, "title": title, "task_type": task_type,
+                "parent_task_id": parent["id"] if parent else None,
+                "agent_id": agent_cfg["id"], "permission": permission,
+                "change_scope": json.dumps(scope, ensure_ascii=False),
+                "timeout_sec": timeout_sec, "priority": priority,
+            }
+            turn = {"id": turn_id, "turn_no": 1, "run_dir": str(run_dir)}
+            decision = _advisor_evaluate(
+                conn, cfg, home, draft, turn, project, prompt_text, explicit_timeout,
+            )
             stage = "register"
             conn.execute("BEGIN IMMEDIATE")
+            current_project = get_project(conn, project["id"])
+            if current_project["kind"] != project["kind"]:
+                raise RuntimeError("project changed during registration")
             if parent:
                 parent = get_task(conn, parent["id"])
                 if parent["status"] in CLOSED_GROUP_STATUSES:
@@ -134,6 +156,11 @@ def submit_task(conn, cfg, home, args):
                         "group_closed",
                         f"group is not open for new child tasks: {parent['status']}",
                     )
+            current_snapshot = make_registration_snapshot(
+                draft, turn, current_project, prompt_text, decision["decision_type"],
+            )
+            if not snapshots_match(decision.get("snapshot"), current_snapshot):
+                raise RuntimeError("registration snapshot changed")
             now = now_iso()
             conn.execute(
                 "INSERT INTO tasks (id, project_id, parent_task_id, kind, title, agent_id, task_type,"
@@ -154,12 +181,7 @@ def submit_task(conn, cfg, home, args):
                 " VALUES (?, ?, 1, ?, ?, 'queued', ?)",
                 (turn_id, task_id, str(turn_prompt_path), str(run_dir), now),
             )
-            stage = "advisor"
-            task = get_task(conn, task_id)
-            turn = get_turn(conn, turn_id)
-            decision = _advisor_evaluate(
-                conn, cfg, home, task, turn, project, prompt_text, explicit_timeout,
-            )
+            _persist_decision(conn, home, decision)
             if decision.get("applied_timeout"):
                 conn.execute(
                     "UPDATE tasks SET timeout_sec = ?, updated_at = ? WHERE id = ?",
@@ -270,6 +292,21 @@ def continue_task(conn, cfg, home, args):
         return _continue_locked(conn, cfg, home, args, task)
 
 
+def _check_continue_registerable(conn, task):
+    if task["status"] in ("queued", "running"):
+        raise OrchError("already_running", "task is still running")
+    if task["parent_task_id"]:
+        parent = get_task(conn, task["parent_task_id"])
+        if parent["status"] in CLOSED_GROUP_STATUSES:
+            raise OrchError(
+                "group_closed", f"group is not open for continue: {parent['status']}",
+            )
+    if task["worktree_path"]:
+        if task["worktree_cleaned"] or not Path(task["worktree_path"]).exists():
+            raise OrchError("worktree_cleaned", "worktree has been cleaned; cannot continue")
+    _assert_not_readonly_violation(conn, task)
+
+
 def _continue_locked(conn, cfg, home, args, task):
     if task["parent_task_id"]:
         parent = get_task(conn, task["parent_task_id"])
@@ -297,79 +334,113 @@ def _continue_locked(conn, cfg, home, args, task):
             raise OrchError("invalid_argument", str(exc))
     else:
         timeout_sec = int(task["timeout_sec"] or cfg["timeouts"].get("task_sec", 1800))
+    task_id = task["id"]
     turn_id = new_id("turn")
+    max_turn = db.fetchone(
+        conn, "SELECT MAX(turn_no) AS m FROM task_turns WHERE task_id = ?", (task_id,),
+    )["m"] or 0
+    turn_no = int(max_turn) + 1
+    draft = dict(task)
+    draft["timeout_sec"] = timeout_sec
+    turn = {"id": turn_id, "turn_no": turn_no,
+            "run_dir": str(_turn_run_dir(home, task_id, turn_no))}
     run_dir = None
     worker_pid = None
     worker_token = None
-    turn_no = None
-    stage = "register"
+    stage = "advisor"
     try:
-        conn.execute("BEGIN IMMEDIATE")
-        task = get_task(conn, task["id"])
-        if task["status"] in ("queued", "running"):
-            raise OrchError("already_running", "task is still running")
-        if task["parent_task_id"]:
-            parent = get_task(conn, task["parent_task_id"])
-            if parent["status"] in CLOSED_GROUP_STATUSES:
-                raise OrchError(
-                    "group_closed", f"group is not open for continue: {parent['status']}",
-                )
-        if task["worktree_path"]:
-            if task["worktree_cleaned"] or not Path(task["worktree_path"]).exists():
-                raise OrchError("worktree_cleaned", "worktree has been cleaned; cannot continue")
-        _assert_not_readonly_violation(conn, task)
-        max_turn = db.fetchone(
-            conn, "SELECT MAX(turn_no) AS m FROM task_turns WHERE task_id = ?", (task["id"],),
-        )["m"] or 0
-        turn_no = int(max_turn) + 1
-        stage = "prepare"
-        run_dir = _turn_run_dir(home, task["id"], turn_no)
-        run_dir, turn_prompt_path = _prepare_turn_files(home, task["id"], turn_no, prompt_text)
-        stage = "register"
-        now = now_iso()
-        cur = conn.execute(
-            "UPDATE tasks SET status = 'queued', error_code = NULL, exit_code = NULL, duration_ms = NULL,"
-            " worker_pid = NULL, worker_token = NULL, agent_pid = NULL, agent_token = NULL,"
-            " active_turn_id = ?, prompt_path = ?, turn_count = ?,"
-            " timeout_sec = ?, verify_status = NULL, updated_at = ? WHERE id = ?",
-            (turn_id, original_prompt_path, turn_no, timeout_sec, now, task["id"]),
-        )
-        if cur.rowcount != 1:
-            raise RuntimeError("task row disappeared during continue")
-        conn.execute(
-            "INSERT INTO task_turns (id, task_id, turn_no, prompt_path, run_dir, status, created_at)"
-            " VALUES (?, ?, ?, ?, ?, 'queued', ?)",
-            (turn_id, task["id"], turn_no, str(turn_prompt_path), str(run_dir), now),
-        )
-        stage = "advisor"
-        task = get_task(conn, task["id"])
-        turn = get_turn(conn, turn_id)
         decision = _advisor_evaluate(
-            conn, cfg, home, task, turn, project, prompt_text, explicit_timeout,
+            conn, cfg, home, draft, turn, project, prompt_text, explicit_timeout,
         )
-        if decision.get("applied_timeout"):
-            conn.execute(
-                "UPDATE tasks SET timeout_sec = ?, updated_at = ? WHERE id = ?",
-                (int(decision["applied_timeout"]), now_iso(), task["id"]),
+        for attempt in range(2):
+            stage = "register"
+            conn.execute("BEGIN IMMEDIATE")
+            current_task = get_task(conn, task_id)
+            _check_continue_registerable(conn, current_task)
+            current_project = get_project(conn, current_task["project_id"])
+            current_timeout = timeout_sec
+            if not explicit_timeout:
+                current_timeout = int(
+                    current_task["timeout_sec"] or cfg["timeouts"].get("task_sec", 1800)
+                )
+            current_max = db.fetchone(
+                conn, "SELECT MAX(turn_no) AS m FROM task_turns WHERE task_id = ?", (task_id,),
+            )["m"] or 0
+            current_no = int(current_max) + 1
+            current_draft = dict(current_task)
+            current_draft["timeout_sec"] = current_timeout
+            current_turn = {"id": turn_id, "turn_no": current_no,
+                            "run_dir": str(_turn_run_dir(home, task_id, current_no))}
+            current_snapshot = make_registration_snapshot(
+                current_draft, current_turn, current_project, prompt_text,
+                decision["snapshot"]["decision_type"],
             )
-        stage = "spawn"
-        worker_pid = spawn_worker(home, task["id"], turn_id, prompt_text)
-        worker_token = process_start_token(worker_pid)
-        stage = "commit"
-        cur = conn.execute(
-            "UPDATE tasks SET worker_pid = ?, worker_token = ?, updated_at = ?"
-            " WHERE id = ? AND active_turn_id = ?",
-            (worker_pid, worker_token, now_iso(), task["id"], turn_id),
-        )
-        if cur.rowcount != 1:
-            raise RuntimeError("task row disappeared during continue registration")
-        conn.execute("COMMIT")
+            if not snapshots_match(decision.get("snapshot"), current_snapshot):
+                conn.execute("ROLLBACK")
+                if attempt:
+                    current_task = get_task(conn, task_id)
+                    _check_continue_registerable(conn, current_task)
+                    raise RuntimeError("registration snapshot changed twice")
+                turn_no = current_no
+                draft = current_draft
+                turn = current_turn
+                stage = "advisor"
+                decision = _advisor_evaluate(
+                    conn, cfg, home, draft, turn, current_project,
+                    prompt_text, explicit_timeout,
+                )
+                continue
+            turn_no = current_no
+            stage = "prepare"
+            run_dir = _turn_run_dir(home, task_id, turn_no)
+            run_dir, turn_prompt_path = _prepare_turn_files(home, task_id, turn_no, prompt_text)
+            stage = "register"
+            now = now_iso()
+            cur = transition(
+                conn, "task", task_id, "queued", from_statuses=(current_task["status"],),
+                fields={
+                    "error_code": None, "exit_code": None, "duration_ms": None,
+                    "worker_pid": None, "worker_token": None, "agent_pid": None,
+                    "agent_token": None, "active_turn_id": turn_id,
+                    "prompt_path": original_prompt_path, "turn_count": turn_no,
+                    "timeout_sec": current_timeout, "verify_status": None,
+                    "updated_at": now,
+                },
+            )
+            if cur != 1:
+                raise RuntimeError("task row disappeared during continue")
+            conn.execute(
+                "INSERT INTO task_turns (id, task_id, turn_no, prompt_path, run_dir, status, created_at)"
+                " VALUES (?, ?, ?, ?, ?, 'queued', ?)",
+                (turn_id, task_id, turn_no, str(turn_prompt_path), str(run_dir), now),
+            )
+            _persist_decision(conn, home, decision)
+            if decision.get("applied_timeout"):
+                conn.execute(
+                    "UPDATE tasks SET timeout_sec = ?, updated_at = ? WHERE id = ?",
+                    (int(decision["applied_timeout"]), now_iso(), task_id),
+                )
+            stage = "spawn"
+            worker_pid = spawn_worker(home, task_id, turn_id, prompt_text)
+            worker_token = process_start_token(worker_pid)
+            stage = "commit"
+            cur = conn.execute(
+                "UPDATE tasks SET worker_pid = ?, worker_token = ?, updated_at = ?"
+                " WHERE id = ? AND active_turn_id = ?",
+                (worker_pid, worker_token, now_iso(), task_id, turn_id),
+            )
+            if cur.rowcount != 1:
+                raise RuntimeError("task row disappeared during continue registration")
+            conn.execute("COMMIT")
+            break
+        else:
+            raise RuntimeError("registration snapshot changed twice")
     except Exception as exc:
         try:
             conn.execute("ROLLBACK")
         except Exception:
             pass
-        terminate_worker(task["id"], turn_id, worker_pid, worker_token)
+        terminate_worker(task_id, turn_id, worker_pid, worker_token)
         cleanup_run_dir(run_dir)
         if stage == "advisor":
             raise OrchError("advisor_failed", _exc_summary(exc)) from exc
@@ -378,9 +449,9 @@ def _continue_locked(conn, cfg, home, args, task):
         if isinstance(exc, OrchError):
             raise
         raise OrchError("worker_spawn_failed", _exc_summary(exc)) from exc
-    task = get_task(conn, task["id"])
+    task = get_task(conn, task_id)
     return {
-        "task_id": task["id"],
+        "task_id": task_id,
         "turn_id": turn_id,
         "turn_no": turn_no,
         "status": "queued",

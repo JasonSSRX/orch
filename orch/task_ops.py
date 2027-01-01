@@ -1,3 +1,4 @@
+import os
 import shutil
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
@@ -7,10 +8,12 @@ from . import db, folder_ops
 from .errors import OrchError
 from .group_lock import acquire_group_lock
 from .process import (
-    process_alive_token, terminate_job, terminate_process_tree_token, worker_job_name,
+    job_exists, process_alive_verified, terminate_job, terminate_process_tree_token,
+    worker_job_name,
 )
 from .projects import get_project
 from .security import redact
+from .state_machine import transition, transition_where
 from .tasks import get_task, latest_turn, list_children, parse_json_list
 from .util import (
     append_text, load_json, new_id, now_iso, read_text, rmtree_readonly, run_git, truncate,
@@ -32,17 +35,29 @@ def _tx(conn):
         conn.execute("COMMIT")
 
 
-def _log_orphan_unverified(conn, turn_id, pid):
+def _log_orphan_unverified(conn, turn_id, pid, label="agent_orphan_unverified"):
     try:
         turn = db.fetchone(conn, "SELECT run_dir FROM task_turns WHERE id = ?", (turn_id,))
         if not turn or not turn.get("run_dir"):
             return
         append_text(
             Path(turn["run_dir"]) / "worker.log",
-            f"agent_orphan_unverified pid={pid} reason=missing_token",
+            f"{label} pid={pid} reason=missing_token",
         )
     except Exception:
         pass
+
+
+def _worker_alive(task, turn_id=None):
+    pid = task.get("worker_pid")
+    if not pid:
+        return False
+    token = task.get("worker_token")
+    if token:
+        return process_alive_verified(pid, token)
+    effective_turn_id = task.get("active_turn_id") or turn_id
+    job_name = worker_job_name(task["id"], effective_turn_id)
+    return bool(job_name and job_exists(job_name))
 
 
 def reconcile_dead_workers(conn):
@@ -56,7 +71,7 @@ def reconcile_dead_workers(conn):
         )
         now = now_iso()
         for task in rows:
-            if process_alive_token(task["worker_pid"], task.get("worker_token")):
+            if task.get("worker_pid") == os.getpid():
                 continue
             turn = db.fetchone(
                 conn,
@@ -65,24 +80,25 @@ def reconcile_dead_workers(conn):
                 (task["id"],),
             )
             turn_id = task.get("active_turn_id") or (turn["id"] if turn else None)
-            cur = conn.execute(
-                "UPDATE tasks SET status = 'failed', error_code = 'worker_lost', updated_at = ?"
-                " WHERE id = ? AND status = ?",
-                (now, task["id"], task["status"]),
-            )
-            if cur.rowcount <= 0:
+            if _worker_alive(task, turn_id):
                 continue
+            cur = transition(
+                conn, "task", task["id"], "failed", from_statuses=(task["status"],),
+                fields={"error_code": "worker_lost", "updated_at": now},
+            )
+            if cur <= 0:
+                continue
+            turn_fields = {"error_code": "worker_lost", "finished_at": now}
             if task.get("active_turn_id"):
-                conn.execute(
-                    "UPDATE task_turns SET status = 'failed', error_code = 'worker_lost',"
-                    " finished_at = ? WHERE id = ? AND task_id = ? AND status IN ('queued', 'running')",
-                    (now, task["active_turn_id"], task["id"]),
+                transition(
+                    conn, "turn", task["active_turn_id"], "failed",
+                    from_statuses=("queued", "running"), fields=turn_fields,
+                    extra_where="task_id = ?", extra_params=(task["id"],),
                 )
             else:
-                conn.execute(
-                    "UPDATE task_turns SET status = 'failed', error_code = 'worker_lost',"
-                    " finished_at = ? WHERE task_id = ? AND status IN ('queued', 'running')",
-                    (now, task["id"]),
+                transition_where(
+                    conn, "turn", "failed", from_statuses=("queued", "running"),
+                    fields=turn_fields, where_sql="task_id = ?", params=(task["id"],),
                 )
             cleaned.append(task["id"])
             to_terminate.append((task, turn_id))
@@ -168,8 +184,8 @@ def task_status(conn, cfg, home, task_id):
     payload = dict(task)
     payload["change_scope"] = parse_json_list(task["change_scope"])
     payload["conflict_files"] = parse_json_list(task["conflict_files"])
-    payload["worker_alive"] = bool(
-        task["worker_pid"] and process_alive_token(task["worker_pid"], task.get("worker_token"))
+    payload["worker_alive"] = _worker_alive(
+        task, turn["id"] if turn else task.get("active_turn_id"),
     )
     payload["children"] = list_children(conn, task_id) if task["kind"] == "group" else []
     payload["latest_turn"] = _turn_summary(turn)
@@ -308,12 +324,11 @@ def cancel_task(conn, cfg, home, task_id):
             }
         turn = latest_turn(conn, task_id)
         now = now_iso()
-        cur = conn.execute(
-            "UPDATE tasks SET status = 'cancelled', error_code = 'cancelled', updated_at = ?"
-            " WHERE id = ? AND status IN ('queued', 'running')",
-            (now, task_id),
+        cur = transition(
+            conn, "task", task_id, "cancelled", from_statuses=("queued", "running"),
+            fields={"error_code": "cancelled", "updated_at": now},
         )
-        if cur.rowcount == 0:
+        if cur == 0:
             conn.execute("ROLLBACK")
             current = get_task(conn, task_id)
             return {
@@ -323,10 +338,9 @@ def cancel_task(conn, cfg, home, task_id):
                 "already_terminal": True,
             }
         if turn and turn["status"] in ("queued", "running"):
-            conn.execute(
-                "UPDATE task_turns SET status = 'cancelled', error_code = 'cancelled', finished_at = ?"
-                " WHERE id = ? AND status IN ('queued', 'running')",
-                (now, turn["id"]),
+            transition(
+                conn, "turn", turn["id"], "cancelled", from_statuses=("queued", "running"),
+                fields={"error_code": "cancelled", "finished_at": now},
             )
         conn.execute("COMMIT")
     except Exception:
@@ -337,12 +351,30 @@ def cancel_task(conn, cfg, home, task_id):
         raise
     turn_id = task.get("active_turn_id") or (turn["id"] if turn else None)
     job_name = worker_job_name(task["id"], turn_id) if turn_id else None
+    warnings = []
     if not (job_name and terminate_job(job_name)):
-        if task.get("worker_pid") and task.get("worker_token"):
-            terminate_process_tree_token(task["worker_pid"], task["worker_token"])
-        if task.get("agent_pid") and task.get("agent_token"):
-            terminate_process_tree_token(task["agent_pid"], task["agent_token"])
-    return {"task_id": task_id, "status": "cancelled", "cancelled": True, "already_terminal": False}
+        worker_pid = task.get("worker_pid")
+        if worker_pid and task.get("worker_token"):
+            terminate_process_tree_token(worker_pid, task["worker_token"])
+        elif worker_pid:
+            if "worker_kill_unverified" not in warnings:
+                warnings.append("worker_kill_unverified")
+            _log_orphan_unverified(
+                conn, turn_id, worker_pid, label="worker_terminate_unverified",
+            )
+        agent_pid = task.get("agent_pid")
+        if agent_pid and task.get("agent_token"):
+            terminate_process_tree_token(agent_pid, task["agent_token"])
+        elif agent_pid:
+            if "agent_kill_unverified" not in warnings:
+                warnings.append("agent_kill_unverified")
+            _log_orphan_unverified(
+                conn, turn_id, agent_pid, label="agent_terminate_unverified",
+            )
+    result = {"task_id": task_id, "status": "cancelled", "cancelled": True, "already_terminal": False}
+    if warnings:
+        result["warnings"] = warnings
+    return result
 
 
 def _remove_worktree(project_path, worktree_path):

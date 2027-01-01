@@ -7,11 +7,15 @@ from .group_lock import acquire_group_lock
 from .integration_scene import (
     cleanup_integration_scene, diff_artifacts, input_fingerprint, write_result_files,
 )
+from .integration_result import (
+    _child_items, _result_payload, _saved_result, _summary, _verified_idempotent,
+)
 from .projects import get_project
 from .security import minimal_env, redact
+from .state_machine import FENCED_GROUP_STATUS_TARGETS, transition
 from .tasks import get_task, list_children
 from .util import (
-    GIT_IDENTITY, load_json, new_id, now_iso, run_git, run_process, write_text,
+    GIT_IDENTITY, new_id, now_iso, run_git, run_process, write_text,
 )
 
 FENCED_FIELDS = frozenset({
@@ -19,10 +23,6 @@ FENCED_FIELDS = frozenset({
     "worktree_path", "base_commit", "worktree_cleaned", "integration_run_id",
     "updated_at",
 })
-
-
-def _summary(exc):
-    return redact(f"{type(exc).__name__}: {exc}")[:500]
 
 
 @contextmanager
@@ -46,6 +46,21 @@ def update_group_fenced(conn, group_id, run_id, fields):
         raise ValueError(f"unsupported fenced fields: {', '.join(sorted(unknown))}")
     values = dict(fields)
     values.setdefault("updated_at", now_iso())
+    if "status" in values:
+        target = values["status"]
+        if not isinstance(target, str) or target not in FENCED_GROUP_STATUS_TARGETS:
+            raise OrchError("integration_fenced", f"integration ownership lost: {group_id}")
+        try:
+            cur = transition(
+                conn, "group", group_id, target, from_statuses=("integrating",),
+                fields={k: v for k, v in values.items() if k != "status"},
+                extra_where="integration_run_id = ?", extra_params=(run_id,),
+            )
+        except ValueError:
+            raise OrchError("integration_fenced", f"integration ownership lost: {group_id}") from None
+        if cur != 1:
+            raise OrchError("integration_fenced", f"integration ownership lost: {group_id}")
+        return cur
     assignments = ", ".join(f"{key} = ?" for key in values)
     params = list(values.values()) + [group_id, run_id]
     cur = conn.execute(
@@ -64,78 +79,18 @@ def _fenced_update_tx(conn, group_id, run_id, fields):
 
 def _set_integrating(conn, group_id, run_id):
     with _immediate(conn):
-        cur = conn.execute(
-            "UPDATE tasks SET status = 'integrating', integration_run_id = ?,"
-            " error_code = NULL, verify_status = NULL, conflict_files = '[]',"
-            " updated_at = ? WHERE id = ? AND kind = 'group'",
-            (run_id, now_iso(), group_id),
-        )
-        if cur.rowcount != 1:
+        try:
+            cur = transition(
+                conn, "group", group_id, "integrating",
+                from_statuses=("open", "failed", "needs_integration", "verified", "integrating"),
+                fields={"integration_run_id": run_id, "error_code": None, "verify_status": None,
+                        "conflict_files": "[]", "updated_at": now_iso()},
+                extra_where="kind = 'group'",
+            )
+        except ValueError:
+            raise OrchError("integration_fenced", f"group disappeared: {group_id}") from None
+        if cur != 1:
             raise OrchError("integration_fenced", f"group disappeared: {group_id}")
-
-
-def _child_items(children, readonly_ids):
-    items = []
-    for child in children:
-        item = {
-            "id": child["id"],
-            "title": child["title"],
-            "branch": child["branch"],
-            "status": child["status"],
-        }
-        if child["id"] in readonly_ids:
-            item["integration"] = "skipped_readonly"
-        items.append(item)
-    return items
-
-
-def _result_payload(
-    group_id, project_id, children, skipped, fingerprint, run_id,
-    status, verify_status, verify_exit, error_code, conflict_files,
-    branch, wt, base_commit, changed, diff_stat, note=None, error_detail=None,
-):
-    result = {
-        "ok": True,
-        "idempotent": False,
-        "group_id": group_id,
-        "project_id": project_id,
-        "status": status,
-        "verify_status": verify_status,
-        "verify_exit_code": verify_exit,
-        "error_code": error_code,
-        "conflict_files": conflict_files,
-        "branch": branch,
-        "worktree_path": str(wt) if wt else None,
-        "base_commit": base_commit,
-        "changed_files": changed,
-        "diff_stat": diff_stat,
-        "note": note,
-        "skipped_readonly": list(skipped),
-        "input_fingerprint": fingerprint,
-        "run_id": run_id,
-        "children": _child_items(children, set(skipped)),
-        "created_at": now_iso(),
-    }
-    if error_detail is not None:
-        result["error"] = redact(str(error_detail))[:1000]
-    return result
-
-
-def _saved_result(home, group_id):
-    return load_json(Path(home) / "runs" / group_id / "integration_result.json", {}) or {}
-
-
-def _verified_idempotent(conn, home, project, group, children):
-    saved = _saved_result(home, group["id"])
-    current = input_fingerprint(conn, project, group, children)
-    if saved.get("input_fingerprint") != current:
-        raise OrchError(
-            "integration_stale", "group inputs changed since verified; use --reset",
-        )
-    payload = dict(saved)
-    payload["ok"] = True
-    payload["idempotent"] = True
-    return payload
 
 
 def _git_lines(cwd, args):

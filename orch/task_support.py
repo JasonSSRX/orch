@@ -4,10 +4,7 @@ from pathlib import Path
 
 from . import adapters, db, util
 from .errors import OrchError
-
-
-TERMINAL_STATUSES = ("done", "failed", "cancelled", "timeout")
-CLOSED_GROUP_STATUSES = ("verified", "integrating", "needs_integration")
+from .state_machine import CLOSED_GROUP_STATUSES, TERMINAL_TASK_STATUSES as TERMINAL_STATUSES
 CAPABILITY_FOR = {
     "read-only": "read_only",
     "workspace-write": "workspace_write",

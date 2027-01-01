@@ -4,7 +4,7 @@
 
 orch 是一个面向 Windows 的本地多智能体控制层（local multi-agent control layer）：统一登记本地项目，以异步任务方式调度已有编码 agent，在独立 worktree 或目录快照中执行任务，并保留任务产物、diff、续聊、并行 group 集成结果与 Advisor 决策记录。orch 不替代 agent，也不接管 agent 的安装、登录与全局配置；它只通过命令行参数和子进程环境调用你已配置好的 agent。
 
-当前版本为 **v0.2.6**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
+当前版本为 **v0.2.7**，仅支持 Windows 10/11。长期产品边界见 [`VISION.md`](VISION.md)。
 
 ## 在 MainAgent 中启用规则
 
@@ -27,7 +27,7 @@ orch 是一个面向 Windows 的本地多智能体控制层（local multi-agent 
 - **续聊**：`task continue` 在同一任务和会话上追加 turn，保留完整 diff 与产物。
 - **重试** `task retry` 以新会话重跑 `failed` / `timeout` 任务。省略 `--prompt-file` 时会先校验最近一轮的 prompt 哈希。加 `--dry-run` 可预检并查看所有阻止原因。
 - **并行 group / integrate**：`task group` 组织并行子任务，`task integrate` 在独立 integration worktree/分支上顺序合并并执行项目 `verify_cmd`。
-- **Advisor**：记录规则或外部 provider 的决策；`shadow` 只记录，`active` 仅让白名单字段 `timeout_hint_sec` 生效。
+- **Advisor**：记录规则或外部 provider 的决策；`shadow` 只记录，`active` 仅让白名单字段 `timeout_hint_sec` 生效。`task submit`、`task continue`、`task retry` 的 Advisor provider 子进程评估在 SQLite 写事务外执行；最终登记在单个 `BEGIN IMMEDIATE` 事务内重读并复核任务、父组、项目、turn 与显式 prompt 快照后，再落盘、写决策行、应用 timeout、启动 worker 并提交。快照漂移时，`task continue`/`task retry` 在事务外最多重评估一次，第二次仍漂移则回滚、重读并重跑普通业务校验：业务状态异常保留既有错误码，业务状态正常时返回 `worker_spawn_failed`，全程零残留；`task submit` 的草稿字段在登记前不可变，`project.kind` 变化按登记失败处理（零残留、不重评估）。`recent_task_count` 等非关键统计漂移不触发失败，`mode = "off"` 不写决策行与 Advisor 目录。
 - **适配器**：内置 `mock`、`codex`、`trae`、`opencode`、`dsh`，支持 `generic` 配置型适配器与 `ORCH_HOME/adapters/<kind>.py` 本地插件。
 - **清理与 retention**：`task cleanup <task_id>` 立即清理指定任务的 worktree/snapshot 或 group integration worktree（没有 `--apply`）；`task prune` 默认 dry-run，`--apply` 才逐个清理候选。CLI 启动会按 3600 秒 grace 对账并清理无 DB 引用的超龄 `runs`、worktree/snapshot 及匹配的 `task/<id>-*` 分支。
 
@@ -55,13 +55,13 @@ bin\orch.cmd doctor
 
 ### 方式二：发布 ZIP 解压即用
 
-发布包为 `orch-v0.2.6-win64.zip`，压缩包内顶层目录为 `orch-v0.2.6\`。可先用同目录的 `SHA256SUMS` 校验：
+发布包为 `orch-v0.2.7-win64.zip`，压缩包内顶层目录为 `orch-v0.2.7\`。可先用同目录的 `SHA256SUMS` 校验：
 
 ```powershell
-Get-FileHash .\orch-v0.2.6-win64.zip -Algorithm SHA256
+Get-FileHash .\orch-v0.2.7-win64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS
-Expand-Archive .\orch-v0.2.6-win64.zip -DestinationPath C:\tools\orch
-C:\tools\orch\orch-v0.2.6\bin\orch.cmd --version
+Expand-Archive .\orch-v0.2.7-win64.zip -DestinationPath C:\tools\orch
+C:\tools\orch\orch-v0.2.7\bin\orch.cmd --version
 ```
 
 ## 数据目录与示例配置
@@ -95,6 +95,21 @@ Copy-Item examples\agents\codex.toml "$orchHome\agents\codex.toml"
 ```
 
 上述 `$orchHome` 三级回退与 `orch` 的 `ORCH_HOME` 解析逻辑一致；请勿使用与 PowerShell 只读自动变量冲突的变量名。
+
+### `[timeouts]` 排队等待上限
+
+`config.toml` 的 `[timeouts]` 支持 `queue_wait_sec`（单位秒，默认 `0`）。`0` 表示禁用等待上限、保持原有的无限期排队等待；设为正数（允许小数，不设上限）才启用有界等待。示例（数值按部署自定，不是推荐值）：
+
+```toml
+[timeouts]
+task_sec = 1800
+setup_sec = 600
+verify_sec = 1200
+queue_poll_sec = 0.2
+queue_wait_sec = 0
+```
+
+`queue_wait_sec` 必须是非 bool 的有限数值且 `>= 0`；负数、字符串、bool、`nan`/`inf` 或溢出整数会返回 `config_invalid`（字段 `timeouts.queue_wait_sec`）。`queue_poll_sec` 仍必须是大于 0 的数值。
 
 ## 5 分钟 Quickstart
 
@@ -209,11 +224,11 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
   - `agent probe --json`：进入探测后返回 `available`、`version`、`error`、`command`、`capabilities` 与可选 `hint`；不可用时退出码 1、`available: false`，payload 仍为 `ok: true` 并带具体 `error`/`hint`。agent 不存在、配置非法或插件加载失败等前置错误才返回 error envelope（`ok: false` + `error`）。
   - `agent smoke --json`：进入执行后返回 `agent_id`、`ok`、`exit_code`、`timed_out`、`final_message`、`session_id`、`duration_ms`、`artifacts_dir`；`ok` 仅在退出码 0、未超时且最终消息非空时为 `true`，否则 `ok: false`、退出码 1（仍返回该 payload，不是 error envelope）。agent 不存在、被禁用、权限不支持或配置/加载错误等前置失败才返回 error envelope。
   - `advisor check --json`：返回 `ok`、`provider`、`checks`、`error`、`model_version`；provider 配置缺失/无效、命令或模型卡检查失败、响应 schema 校验失败时 `ok: false`、退出码 1，仍返回 `checks`/`error` 字段（不是 error envelope）；`config.toml` 非法等早期失败仍返回 error envelope。
-- `--version` 直接输出纯文本 `orch 0.2.6`，不使用 `--json` 响应契约。
+- `--version` 直接输出纯文本 `orch 0.2.7`，不使用 `--json` 响应契约。
 
 | 命令 | 常用参数 / 说明 |
 | --- | --- |
-| `--version` | 纯文本输出 `orch 0.2.6`（不支持 `--json`） |
+| `--version` | 纯文本输出 `orch 0.2.7`（不支持 `--json`） |
 | `doctor` | 配置加载成功后检查 Python、home 可写、SQLite、Git、配置与 agent 配置；核心项失败时 `ok: false` 且退出非零；`config.toml` 非法或早期失败返回 error envelope（无 `checks`） |
 | `agent list` | 列出已发现 agent（`source`: `builtin` / `generic` / `plugin` / `unknown`） |
 | `agent probe <agent_id>` | 探测 agent 可用性；不可用时退出非零、`available: false`、`ok: true` 并返回 `error` 与 `hint`；前置错误为 error envelope |
@@ -225,7 +240,7 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 | `project list` | 列出项目 |
 | `task group --project <proj_id> --title <title> [--base-ref <ref>]` | 创建并行 group |
 | `task submit --project <proj_id> --title <title> --agent <agent_id> --prompt-file <file> [--task-type edit\|review\|research\|test] [--permission read-only\|workspace-write\|full-access] [--scope a,b] [--parent-task <group_id>] [--base-ref <ref>] [--timeout 30m] [--priority normal\|high\|low]` | 提交异步任务；`task-type` 默认 `edit`，`review`/`research` 默认只读，其余默认 `workspace-write` |
-| `task status <task_id>` | 查看状态、branch/worktree、children、latest_turn，以及 `elapsed_sec`、`heartbeat_at`、`heartbeat_age_sec` |
+| `task status <task_id>` | 查看状态、branch/worktree、children、latest_turn，以及 `elapsed_sec`、`heartbeat_at`、`heartbeat_age_sec`、`worker_alive` |
 | `task list [--project <proj_id>] [--status <status>]` | 列出任务 |
 | `task inbox [--project <proj_id>] [--reports-dir <dir>] [--allow-file <path>] [--json]` | 只读输出确定性待办项。JSON 包含 `items`、`count`、全量 `counts`、`reports_dir` 和 `project`。文本输出每项的 code、证据与 `next` 命令。未知 project 返回空结果。 |
 | `task result <task_id> [--full]` | 查看最终消息、changed_files、diff_stat、产物路径；默认按 `cli.preview_chars` 截断 |
@@ -234,7 +249,7 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 | `task logs <task_id> [--turn <turn_no>] [--tail <n>]` | 读取指定 turn（默认最新）的 `events.jsonl`、`stderr.log`、`result.md` 最后 `n` 行并脱敏；`--tail` 默认 100 且必须为正整数 |
 | `task continue <task_id> --prompt-file <file> [--timeout <duration>]` | 在同一任务/会话上续聊；需要 agent 支持 `resume` 且有合法 session id |
 | `task retry <task_id> [--prompt-file <file>] [--timeout <duration>] [--dry-run]` | 仅 `failed` / `timeout` 普通任务可重试。可指定新文件或复用经哈希验证的原文件。`--dry-run` 只做预检。实际重试会复用任务和 worktree，追加新 turn 并将 `retry_count` 加 1。 |
-| `task cancel <task_id>` | 取消 queued/running 任务 |
+| `task cancel <task_id>` | 取消 queued/running 任务；仅在无法终止 job 且缺 worker/agent token 的降级路径上于 JSON 返回条件字段 `warnings`（文本模式输出 `warnings: [...]` 行） |
 | `task integrate <group_id> [--continue\|--reset]` | 集成 group；`--continue` 仅用于 `needs_integration`，`--reset` 重建现场 |
 | `task cleanup <task_id>` | 立即清理任务 worktree/snapshot 或 group integration worktree，不删除分支（没有 `--apply`） |
 | `task prune [--project <proj_id>] [--older-than 14d] [--keep-latest 10] [--apply]` | 默认 dry-run；`--apply` 才逐个清理候选 |
@@ -246,6 +261,10 @@ orch 不随包分发任何真实 agent CLI，也不包含 API Key。请自行安
 ### 优先级调度与任务观测
 
 - **排队优先级**：只影响 `queued` 候选的 claim 顺序，不抢占已经 `running` 的任务。候选按 `priority` 为 `high` > `normal` > `low`（未知值按 `normal`），同优先级按 `tasks.created_at ASC, tasks.id ASC, task_turns.turn_no ASC`（FIFO）。并发上限沿用 `limits.global`、`limits.default_agent_concurrency` 与 `limits.<agent_id>`；`running` 任务计入占用。调度会按每个候选自身的 agent 检查并发并跳过当前不可行的候选，因此某个满载 agent 的高优先级任务不会阻塞其他 agent 的可行任务。
+- **有界排队等待与 `queue_timeout`**：启用 `timeouts.queue_wait_sec > 0` 后，`queued` worker 在等待期间仍按 `queue_poll_sec` 轮询并触发死 worker 对账；预算耗尽且最后一轮仍未 claim 到槽位时，以 CAS 将任务与 turn 收敛为 `failed`、`error_code = "queue_timeout"`，并向该 turn 目录 `runs/<task_id>/turn_N/worker.log` 追加含 `queue_timeout` 与 `wait_sec=` 的摘要。默认 `0` 关闭上限，保持原有无限排队等待。高优先级任务持续抢占可能导致低优先级任务优先级饥饿并触发 `queue_timeout`。取消或其它终态竞态下 CAS 返回 noop，不覆盖状态也不写日志。该错误码只作为任务/turn 的 `error_code` 与日志文本出现，不是 CLI 错误信封或退出码协议，也不同于 `task wait` 的 `wait_timeout` 与任务运行超时 `timeout`；终态 `failed` 后可按既有规则执行 `task retry`，不会自动重试。
+- **worker 启动缺任务行（P7）与队列阶段异常**：worker 启动后最多等待 10 秒任务与 turn 行；超时不再伪装成功返回 0，而是返回非零并尽力向已存在的 `runs/<task_id>/worker_boot.log` 追加 `worker_boot_missing_task ...` 诊断（不创建目录、不写数据库；`task logs` 不读取该文件）。队列阶段任何数据库或意外异常同样返回非零并尽力追加 `worker_queue_db_error ...`（固定前缀加脱敏摘要），不进入 `fail_worker_error`、不伪装成功。若任务行在 worker 放弃后才出现，该任务可能仍为 `queued` 且 `worker_pid` 指向已退出进程，需由后续 `reconcile_dead_workers`（由 `task status`/`list`/`result`/`wait` 或其它 worker 触发）收敛为 `failed/worker_lost`。
+- **worker 启动失败诊断（P9-A）**：仅 `ensure_home`、`load_config`、`db_connect` 三个启动阶段抛异常时，worker 尽力向 `runs/<task_id>/worker_boot.log` 追加单行 `worker_boot_startup_error`。异常摘要先按既有 `redact()` 规则脱敏，再截断至 500 字符并压平换行，不能保证完全不含本地路径或业务文本。日志写失败不影响返回码 1，也不创建目录；`runs/<task_id>` 不存在时可能没有日志，`task logs` 不读取该文件。正常 `spawn_worker` 不创建或重定向 `worker_boot.log`，P7 的 `worker_boot_missing_task` 与 `worker_queue_db_error` 行为不变。
+- **升级影响与回退**：正常排队等待行为默认不变（`queue_wait_sec = 0`），但 P7 缺任务行退出码由 0 改为非零、队列阶段数据库/意外异常由旧的吞错返回 0 改为写 boot 诊断并返回非零，这两项变化不受 `queue_wait_sec` 默认值影响。把 `queue_wait_sec` 设为 `0` 只关闭排队超时，不恢复旧退出码；完整回退需回退相应代码提交。
 - **状态与心跳**：worker 等待子进程期间每约 5 秒刷新 `tasks.updated_at` 作为运行心跳。`task status` 的 `elapsed_sec` 在最新 turn 有 `started_at` 时计算运行时长（运行中到当前时间，已结束到 `finished_at`，缺省为当前时间，均不小于 0；无 `started_at` 为 `None`）；`heartbeat_at` 取 `tasks.updated_at`；`heartbeat_age_sec` 仅在 `status == 'running'` 时返回当前时间减 `heartbeat_at` 的整数秒。时间戳均为 UTC `...Z` 格式。
 - **`task wait`**：约每 0.5 秒通过 `task_status` 轮询（包含死 worker 回收），到达 `done` / `failed` / `cancelled` / `timeout` 后返回 `task result` 同构 payload；默认超时 `30m`，支持纯数字秒与 `s/m/h/d`。超时返回 `wait_timeout`，`data` 含 `task_id`、最后 `status` 与 `timeout_sec`。
 - **`task logs`**：仅普通任务；省略 `--turn` 时取最新 turn，没有 turn 或 turn 不存在返回 `not_found`。文件缺失按空字符串处理；输出字段包含 `events`、`stderr`、`result`、对应 `*_truncated` 布尔值，以及 `task_id`、`turn_id`、`turn_no`、`status`、`run_dir`。
@@ -292,6 +311,13 @@ watch 不保存游标或事件历史。退出后任务重试不会延长本次�
 
 **只读边界**　watch 跳过启动时的孤儿清理，不创建任务、turn、run 或业务锁，不调用 Advisor、启动 worker 或执行 cleanup。启动仍执行 `ensure_home`、`load_config` 和 `db.connect`，可能补齐目录、默认配置、初始化或迁移数据库，SQLite 也可能创建 WAL 旁文件。每轮 `task_status` 仍会调用 `reconcile_dead_workers`，发现死亡 worker 时可能更新任务和 turn。
 
+### 终态与对账可观测（P3/P4/P5）
+
+- **启动对账告警**：CLI 启动对账不再静默吞错。异常或部分清理失败时向 stderr 逐条输出 `WARNING: ...`（含 `reconcile_orphans failed: ...` 或 `reconcile_orphans partial: N cleanup error(s): ...`，最多列前 3 条并追加 ` (+M more)`，均经脱敏）；正常成功 JSON payload 仅在告警非空时追加 `reconcile_warnings` 数组。错误信封（`ok: false` + `error`）不新增该字段，对账失败不阻断主命令，也不改变退出码与单行 stdout 契约。`watch` 与 `task retry --dry-run` 仍跳过启动对账，不产生告警；普通无错误路径无新增输出或字段。
+- **`task status` 的 `worker_alive` 语义**：有 `worker_token` 时严格校验进程存活与 token 一致；无 token 时只在 Windows 上对应 task/turn 命名 job 存在时返回 True，其他情况返回 False。`reconcile_dead_workers` 始终跳过 `worker_pid == os.getpid()` 的任务行（防止 queued worker 自对账误杀），但当前 worker pid 若恰好复用陈旧 running 行的 pid，该行会被跳过一次对账直到本 worker 退出（低概率残余边界）。`job_exists` 在权限不足或跨完整性级别访问失败时按不存在处理（fail-closed）；job 存在仅作为缺 token 时的保守回退，不严格等价于进程存活；Windows job 创建失败加缺 token 的双重降级仍 fail-closed。
+- **`task cancel` 降级告警**：`task cancel --json` 仅在先终止命名 job 失败、且 worker/agent 缺 token 无法验证终止时追加条件字段 `warnings`，固定顺序为 `worker_kill_unverified`、`agent_kill_unverified`（去重，按实际缺失项出现）。正常取消、`already_terminal`、job 终止成功或 token 齐备（含终止返回 False 的已退出进程）均不出现 `warnings`。文本模式沿用通用输出，显示 `warnings: [...]` 行。降级路径不调用裸 PID 终止，并尽力向该 turn 的 `worker.log` 追加 `worker_terminate_unverified pid=... reason=missing_token` 与 `agent_terminate_unverified pid=... reason=missing_token`；对账路径仍写 `agent_orphan_unverified pid=... reason=missing_token`。
+- **终态写库与诊断日志**：worker 收尾写库被拒时按数据库状态区分：任务或 turn 已 `cancelled` 时向 `worker.log` 追加 `finish_db_skipped reason=cancelled task_id=... turn_id=... task_status=... turn_status=...` 并保持 cancelled，不抛异常也不覆盖终态；否则抛出 `finish_db_rejected task_id=... turn_id=... task_status=... turn_status=...`，由 `worker_main` 既有异常处理调 `fail_worker_error` 收敛为 `failed/worker_error`（已是终态只写日志不覆盖）。`fail_worker_error` 改为追加写 `worker.log`（必要时先补换行），保留既有诊断行与独立新行开始的 traceback。新增日志只含 task/turn/pid/status 与固定 marker，不含密钥或 prompt 正文。
+
 ### 重试与续聊
 
 `task continue` 在同一会话上续聊。`task retry` 清空 `agent_session_id`，用新会话执行，无需 agent 支持 `resume`。两者都保留原分支、worktree、历史 turns 与 runs。只读隔离被破坏（`readonly_violation`）、worktree 已清理（`worktree_cleaned`）或父 group 已关闭（`group_closed`）时会拒绝执行。
@@ -319,6 +345,8 @@ watch 不保存游标或事件历史。退出后任务重试不会延长本次�
 ## orch-flow 配套工具
 
 发布包同时提供独立入口 `bin\orch-flow.cmd`，包含 `precheck`、`review`、`dispatch`、`land` 四个工作流命令。显式 `--agent <id>` 会绕过默认路由和容量检查；省略 `--agent` 或指定 `auto` 时读取 `routing.toml`。默认路由启用容量感知选择，读取 `ORCH_HOME/config.toml` 的 limits 与 running、queued 任务快照，按 full、pressure 和路由顺序选择候选，并在 JSON 报告中给出 capacity 摘要与逐候选 decision。`[capacity] enabled = false` 或缺省时保持旧的顺序 probe 行为。容量读取失败会 fail-closed 并返回 `capacity_unavailable`。`precheck` 与 `land --apply` 的项目 gate 在仓库外的 detached 临时 worktree 中运行，并在结束后复核清理。`review`、`precheck` 与 `land` 可接收经过幂等复核的 `kind=group`、`status=verified` 集成结果，使用 integration branch tip 作为目标提交。全只读 group、脏 worktree、branch tip 不一致或输入指纹变化都会拒绝。`land` 默认 dry-run，只有 `--apply` 才尝试本地 ff-only 合并，并且不会 push。详见 [`docs/ORCH_FLOW.md`](docs/ORCH_FLOW.md)。
+
+`precheck` 通过隔离 gate 后会写入绑定到任务、项目、仓库路径、目标提交/tree、命令和日志哈希的证据。`land --precheck-report <path>` 可显式交接可信报告，复用时免去 `land --apply` 的第二次全量 gate；无效显式证据会在合并前失败，不会自动扫描报告目录。哈希用于校验一致性，不提供签名认证。
 
 Windows 且设置了 `LOCALAPPDATA` 时，默认报告目录为 `%LOCALAPPDATA%\orch-flow\reports`，其他情况为 `~/.orch-flow/reports`；accept 草稿对应 `accept` 子目录。`ORCH_FLOW_DIR`、`ORCH_FLOW_ACCEPT_DIR`、`ORCH_FLOW_ROUTING` 与 `ORCH_CMD` 可覆盖默认路径。容量策略未设置 `ORCH_HOME` 时依次使用 `LOCALAPPDATA/orch-data` 和 `~/.orch-data` 读取 limits。orch-flow 调用任务列表时可能触发孤儿对账，因此其 dry-run 不承诺严格零副作用。
 
@@ -358,6 +386,16 @@ tool_bytes = 4194304
 - **性能、兼容与并发边界**：`copy` 隔离使用 `shutil.copy2` 复制文件（保留 Windows CopyFile2 快速路径与 `copy2` 元数据）；`with_hash=True` 在复制完成后对稳定的 source 计算 SHA256 并构建 manifest，不再立即读取或 `stat` 新写入的 destination；`with_hash=False` 只复制并返回 `Path`，不计算哈希或构建 manifest。`tree_manifest` / `tree_hash` 与 source 哈希在文件数 ≥32 时使用最多 `min(8, CPU 数)` 个标准库线程并行，小目录保持串行。普通文件复制是否成功由 `shutil.copy2` 成功/异常判定（异常统一包装为 `snapshot_failed` 且含相对路径）。folder 只读快照准备期间要求源目录不被并发修改（正常提交任务前提）：哈希完成后会再次校验源文件 `(st_size, st_mtime_ns)`，若发现并发修改则清理临时快照并以 `snapshot_failed` 失败（`source changed during snapshot`），而不是静默生成不一致基线。Windows junction 按目录递归复制与哈希（不视为 symlink），指向源目录外部的 junction 会被纳入读取/复制范围，不建议在受保护目录放置指向外部或祖先的 junction；检测到指回自身或祖先的目录环会以 `snapshot_failed`（`directory cycle detected`）失败。返回条目排序、SHA256 值与 `snapshot_failed`（含相对路径）错误语义不变。
 - **快照元数据契约**：copy 阶段通过 `copystat` 保留文件权限与时间等元数据；manifest 与 `finalize_readonly` 完成校验只覆盖内容/路径结构，不校验这些元数据。快照不保证 NTFS 备用数据流（ADS）、Windows 隐藏/系统属性以及 symlink 自身时间戳等扩展元数据（基线 `copy2` 保留的额外元数据不再承诺）。
 
+### 集中状态机与迁移约束
+
+生产代码中对 `tasks.status` / `task_turns.status` 的状态 UPDATE 统一通过 `orch/state_machine.py` 的 `transition()` / `transition_where()` 执行：迁移表、状态常量与字段白名单在拼装 SQL 前校验，所有值均以参数绑定，事务边界、CAS/rowcount 判定与并发语义保持不变。
+
+- 任务（task）：`queued -> running|failed|cancelled`，`running -> done|failed|timeout|cancelled`，四个终态 `done|failed|timeout|cancelled -> queued`（`continue`/`retry` 重新登记）。
+- 轮次（turn）：`queued -> running|failed|cancelled`，`running -> done|failed|timeout|cancelled`，四个终态无迁出（新轮次靠 INSERT）。
+- 分组（group）：`open|failed|needs_integration|verified -> integrating`，`integrating -> verified|needs_integration|failed|integrating`（自环仅供 `_set_integrating` 的 `--reset`，不在 fenced 目标内）。
+- `update_group_fenced` 含 `status` 时仅允许当前 `integrating` 且 `integration_run_id` 匹配的目标 `verified|needs_integration|failed`；其它目标（含 `integrating`、未知或非字符串值）、当前状态非 `integrating` 或 run_id 不匹配均返回既有 `integration_fenced` 错误且不写库。不含 `status` 的受控字段更新路径与原有校验不变。
+- 边界：数据库未加 CHECK/触发器，直接 SQL 或历史遗留的未知状态仍可绕过迁移表；此时 `task continue` 的未知状态经登记异常包装为 `worker_spawn_failed` 并回滚，`_set_integrating` 返回 `integration_fenced`。本变更不修改 DB schema/`SCHEMA_VERSION`，也不改变 CLI 参数、配置、错误信封与正常路径输出。
+
 ### 常见错误码
 
 `task retry --dry-run` 检查完成即返回 `ok=true`、退出码 0，即使 `retryable=false` 也如此。请检查 `blockers`。任务不存在（`not_found`）、传入 group ID（`invalid_argument`）及真实重试预检失败等业务错误返回 `ok=false`、退出码 1。argparse 参数解析错误的退出码为 2。真实重试遇到下列 prompt 复用错误时，不改变任务状态、历史 turn、run 或 worktree，也不创建新 turn 或 run。
@@ -373,6 +411,7 @@ tool_bytes = 4194304
 | `session_missing` / `invalid_session_id` | 任务无可用 session id，或 session id 不符合格式约束 |
 | `folder_write_forbidden` / `readonly_violation` / `worktree_cleaned` | folder 项目只允许只读任务；只读隔离被破坏；worktree 已清理无法续聊或重试 |
 | `cannot_cleanup` / `cleanup_failed` / `cannot_cancel` / `already_running` | 任务仍在运行/group 正在集成；清理失败；任务无法取消；重复运行或重试运行中任务 |
+| `queue_timeout` | `queued` 任务在 `timeouts.queue_wait_sec > 0` 的等待预算耗尽后仍未 claim，任务与 turn 持久化为 `failed/queue_timeout`，摘要写入该 turn 的 `worker.log`；不是 CLI 错误信封，不同于 `wait_timeout` 与运行 `timeout`，可按既有规则 `task retry` |
 | `wait_timeout` / `task_not_retryable` / `project_in_use` | `task wait` 或 `task watch` 等待终态超时；任务状态不可重试（`done`/`cancelled`）；项目仍被任务引用不能删除 |
 | `group_busy` / `group_closed` | group 锁冲突；group 已关闭，不能继续添加、续聊或重试 |
 | `prompt_hash_missing` | 没有历史 turn，元数据路径为相对路径、文件缺失或不可读，或没有唯一有效的 64 位小写十六进制哈希 |
@@ -389,13 +428,13 @@ tool_bytes = 4194304
 
 - 提交前快速门禁：`pwsh -NoProfile -File scripts/check.ps1 -ChangedOnly -SkipTests -SkipE2E`
 - 实现轮只跑定向测试和快速门禁。最终全量门禁由验收方在最终 tree 运行一次（`compileall` + unittest + `e2e/run_e2e.py`，期望输出 `GATE PASSED`）。同一 tree 复用完整结果，tree 变化后旧证据作废。
-- 默认测试命令：`python scripts/run_tests_parallel.py`。默认 6 个 worker，可用 `--workers N` 设置 1–8。runner 先逐条串行运行时间敏感测试，再按模块并行运行其余测试，失败不自动重试。
-- 并行出现时间抖动时先串行复跑失败 ID 作诊断，串行通过就把该 ID 加入独占清单。独占后仍抖动，或 runner 出现漏测、重复、错误退出码、孤儿进程或卡死时，立即回退到 `python -m unittest discover -s tests -v`，不再尝试第二轮并行。
+- 默认测试命令：`python -m unittest discover -s tests -v`。并行 runner `python scripts/run_tests_parallel.py` 保留为可选工具（默认 6 个 worker，`--workers N` 设置 1–8，时间敏感测试先独占串行、其余按模块并行，失败不自动重试）；因实际门禁中出现负载相关时序失败，默认入口已按回退口径切回串行。
+- 并行 runner 若重新启用，出现时间抖动时先串行复跑失败 ID 作诊断，串行通过就把该 ID 加入独占清单。独占后仍抖动，或 runner 出现漏测、重复、错误退出码、孤儿进程或卡死时，立即回退到 `python -m unittest discover -s tests -v`，不再尝试第二轮并行。
 - 本地预览构建：`pwsh -NoProfile -File scripts/build_release.ps1 -OutDir <预览目录>`；发布构建先输出到预览目录，不要覆盖 `dist` 中已有的正式发布产物；正式发布才写入 `dist`。
-  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.2.6`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
-  - 当前同版本预览输出为 `<预览目录>\orch-v0.2.6-win64.zip` 与 `<预览目录>\SHA256SUMS`（顶层目录 `orch-v0.2.6\`）；正式发布才写入 `dist`。
+  - 参数：`-Version`（默认取 `orch/__init__.py` 的 `__version__`，当前为 `0.2.7`；显式传入时必须与代码版本一致）、`-OutDir`（默认仓库根下 `dist`）、`-NoHash`（跳过写入 `SHA256SUMS`，仍打印 hash）
+  - 当前同版本预览输出为 `<预览目录>\orch-v0.2.7-win64.zip` 与 `<预览目录>\SHA256SUMS`（顶层目录 `orch-v0.2.7\`）；正式发布才写入 `dist`。
   - 仅按显式白名单复制，排除 `.git`、`dist`、`orch-data`、`secrets`、`.ssh`、`state.db`、`runs`、`worktrees`、缓存、`.env*` 与 key/token 文件，并对 staging 的相对路径与文件内容做私有路径/敏感内容扫描。必选清单覆盖 `e2e/run_e2e.py` 与 `e2e/e2e_support.py`。
-- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package <预览目录>\orch-v0.2.6-win64.zip`
+- 干净安装验证：`pwsh -NoProfile -File scripts/verify_install.ps1 -Package <预览目录>\orch-v0.2.7-win64.zip`
   - 参数：`-Package`（ZIP 路径，也支持已解压目录）、`-KeepTemp`（保留临时目录）
   - ZIP 模式要求文件名严格匹配 `orch-v<ver>-win64.zip`（否则直接失败），并校验 `<ver>` 与包内 `orch/__init__.py` 的 `__version__` 一致；目录模式直接从包内 `orch/__init__.py` 推导版本。随后断言 `orch --version` 输出 `orch <ver>`，再验证默认 home 下的 doctor/state.db、默认仅 mock、包内 E2E、`task prune`、临时 generic fake CLI 与本地插件
   - 验证期间切换到安装根目录运行（确保 `-m orch` 导入被验证包自身）并设置 `PYTHONDONTWRITEBYTECODE=1`；结束时恢复原工作目录与环境变量并清理临时目录，最终检查包目录无 `__pycache__`/`*.pyc`；清理失败会打印 WARNING 并返回非零
@@ -404,7 +443,7 @@ tool_bytes = 4194304
 
 测试使用临时 `ORCH_HOME`、临时 `LOCALAPPDATA` 与临时 git 仓库，不触碰真实项目、真实用户目录或真实凭据。
 
-- 测试与 E2E 结构：单元测试文件按职责拆分在 `tests/` 下；默认单元测试入口是 `scripts/run_tests_parallel.py`，需要诊断时可回退到 `python -m unittest discover -s tests -v`；真实入口 E2E 仍为 `e2e/run_e2e.py`，公共常量与辅助函数位于 `e2e/e2e_support.py`。
+- 测试与 E2E 结构：单元测试文件按职责拆分在 `tests/` 下；默认单元测试入口是 `python -m unittest discover -s tests -v`，并行 runner `scripts/run_tests_parallel.py` 保留为可选工具（不再作为默认入口）；真实入口 E2E 仍为 `e2e/run_e2e.py`，公共常量与辅助函数位于 `e2e/e2e_support.py`。
 
 ## 文档索引
 

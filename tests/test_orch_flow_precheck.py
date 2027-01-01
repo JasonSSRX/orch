@@ -84,6 +84,7 @@ class PrecheckTests(TempCase):
         code, output = run_precheck(args)
         self.assertEqual(code, 1)
         self.assertEqual(output["gate"]["status"], "failed")
+        self.assertNotIn("evidence_version", output["gate"])
         self.assertTrue(Path(output["gate"]["gate_log"]).is_file())
         self.assertLessEqual(len(output.get("gate_tail", [])), 12)
         self.assertTrue(all(len(line) <= 300 for line in output.get("gate_tail", [])))
@@ -100,9 +101,124 @@ class PrecheckTests(TempCase):
         code, output = run_precheck(args)
         self.assertEqual(code, 0)
         self.assertEqual(output["gate"]["status"], "passed")
+        self.assertTrue(output["gate"]["executed"])
+        self.assertFalse(output["gate"]["reused"])
+        self.assertEqual(output["gate"]["task_id"], "t1")
+        self.assertEqual(output["gate"]["project_id"], "p1")
+        self.assertEqual(output["gate"]["target_commit"], subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", branch], check=True, capture_output=True, text=True,
+        ).stdout.strip())
+        self.assertTrue(output["gate"]["tree_oid"])
+        self.assertTrue(output["gate"]["gate_log_sha256"])
+        self.assertTrue(output["gate"]["verify_cmd_sha256"])
         self.assertNotIn("gate_tail", output)
         gate_log = Path(output["gate"]["gate_log"])
         self.assertEqual(Path(output["gate"]["setup_log"]), gate_log.with_name(gate_log.stem + "_setup" + gate_log.suffix))
+
+    def test_precheck_reuses_valid_external_gate_evidence(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        base, branch = make_git_repo(repo)
+        make_fake_orch(self.root, self._responses(repo, base, branch))
+        args = SimpleNamespace(task_id="t1", allow=["a.py"], allow_file=[], no_gate=False,
+                               no_scope_check=False, gate_timeout=10, report_dir=str(self.root / "reports"))
+        _, original = run_precheck(args)
+        args.precheck_report = original["report_path"]
+        with patch("orch_flow.precheck.run_isolated_gate", side_effect=AssertionError("must reuse evidence")):
+            code, output = run_precheck(args)
+        self.assertEqual(code, 0)
+        self.assertTrue(output["gate"]["reused"])
+        self.assertFalse(output["gate"]["executed"])
+        self.assertEqual(output["gate"]["reused_from"], original["report_path"])
+        report = json.loads(Path(output["report_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(report["input"]["precheck_report"], original["report_path"])
+
+    def test_precheck_invalid_external_evidence_fails_closed_and_no_gate_stays_skipped(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        base, branch = make_git_repo(repo)
+        make_fake_orch(self.root, self._responses(repo, base, branch))
+        bad_report = self.root / "bad-report.json"
+        bad_report.write_text("{broken", encoding="utf-8")
+        args = SimpleNamespace(task_id="t1", allow=["a.py"], allow_file=[], no_gate=False,
+                               no_scope_check=False, gate_timeout=10, report_dir=str(self.root / "reports"),
+                               precheck_report=str(bad_report))
+        with patch("orch_flow.precheck.run_isolated_gate", side_effect=AssertionError("invalid evidence must not execute gate")):
+            code, output = run_precheck(args)
+        self.assertEqual(code, 1)
+        self.assertEqual(output["gate"]["reason"], "gate_evidence_invalid")
+        self.assertTrue(any(item["check"] == "gate_evidence_invalid" for item in output["failures"]))
+        args.no_gate = True
+        code, output = run_precheck(args)
+        self.assertEqual(code, 0)
+        self.assertEqual(output["gate"]["status"], "skipped")
+        self.assertFalse(output["failures"])
+
+    def test_precheck_explicit_empty_external_report_fails_closed(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        base, branch = make_git_repo(repo)
+        make_fake_orch(self.root, self._responses(repo, base, branch))
+        args = SimpleNamespace(task_id="t1", allow=["a.py"], allow_file=[], no_gate=False,
+                               no_scope_check=False, gate_timeout=10, report_dir=str(self.root / "reports"),
+                               precheck_report="")
+        with patch("orch_flow.precheck.run_isolated_gate", side_effect=AssertionError("invalid evidence must not execute gate")):
+            code, output = run_precheck(args)
+        self.assertEqual(code, 1)
+        self.assertEqual(output["gate"]["reason"], "gate_evidence_invalid")
+        self.assertTrue(any(item["check"] == "gate_evidence_invalid" for item in output["failures"]))
+
+    def test_precheck_validates_external_evidence_even_when_worktree_is_dirty(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        base, branch = make_git_repo(repo)
+        make_fake_orch(self.root, self._responses(repo, base, branch))
+        args = SimpleNamespace(task_id="t1", allow=["a.py"], allow_file=[], no_gate=False,
+                               no_scope_check=False, gate_timeout=10, report_dir=str(self.root / "reports"))
+        _, original = run_precheck(args)
+        (repo / "dirty.txt").write_text("dirty\n", encoding="utf-8")
+        args.precheck_report = original["report_path"]
+        code, output = run_precheck(args)
+        checks = {item["check"] for item in output["failures"]}
+        self.assertEqual(code, 1)
+        self.assertTrue(output["gate"]["reused"])
+        self.assertIn("worktree_dirty", checks)
+        self.assertNotIn("gate_evidence_invalid", checks)
+
+    def test_precheck_invalid_external_evidence_is_checked_when_worktree_is_dirty(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        base, branch = make_git_repo(repo)
+        make_fake_orch(self.root, self._responses(repo, base, branch))
+        args = SimpleNamespace(task_id="t1", allow=["a.py"], allow_file=[], no_gate=False,
+                               no_scope_check=False, gate_timeout=10, report_dir=str(self.root / "reports"))
+        _, original = run_precheck(args)
+        invalid_report = self.root / "invalid-precheck.json"
+        invalid_report.write_text("{}", encoding="utf-8")
+        (repo / "dirty.txt").write_text("dirty\n", encoding="utf-8")
+        args.precheck_report = str(invalid_report)
+        code, output = run_precheck(args)
+        checks = {item["check"] for item in output["failures"]}
+        self.assertEqual(code, 1)
+        self.assertEqual(output["gate"]["reason"], "gate_evidence_invalid")
+        self.assertIn("gate_evidence_invalid", checks)
+        self.assertIn("worktree_dirty", checks)
+        self.assertNotEqual(original["report_path"], args.precheck_report)
+
+    def test_precheck_cannot_reuse_evidence_without_verify_command(self):
+        repo = self.root / "repo"
+        repo.mkdir()
+        base, branch = make_git_repo(repo)
+        make_fake_orch(self.root, self._responses(repo, base, branch, verify=""))
+        report = self.root / "unused.json"
+        report.write_text("{}", encoding="utf-8")
+        args = SimpleNamespace(task_id="t1", allow=["a.py"], allow_file=[], no_gate=False,
+                               no_scope_check=False, gate_timeout=10, report_dir=str(self.root / "reports"),
+                               precheck_report=str(report))
+        code, output = run_precheck(args)
+        self.assertEqual(code, 1)
+        self.assertEqual(output["gate"]["reason"], "gate_evidence_invalid")
+        self.assertTrue(any(item["check"] == "gate_evidence_invalid" for item in output["failures"]))
 
     def test_gate_timeout_saves_log_and_has_no_exit_code(self):
         repo = self.root / "repo"
@@ -115,6 +231,7 @@ class PrecheckTests(TempCase):
         code, output = run_precheck(args)
         self.assertEqual(code, 1)
         self.assertEqual(output["gate"]["status"], "timeout")
+        self.assertNotIn("evidence_version", output["gate"])
         self.assertIsNone(output["gate"]["gate_exit"])
         self.assertTrue(Path(output["gate"]["gate_log"]).is_file())
         self.assertTrue(started.is_file())

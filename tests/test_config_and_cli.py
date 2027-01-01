@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from helpers import orch_json, run_orch, temp_dir, write_file
-from orch.config import load_agent, load_agents_report, load_config
+from orch.config import CONFIG_TEMPLATE, load_agent, load_agents_report, load_config
 from orch.errors import OrchError
 
 
@@ -17,6 +17,12 @@ class ConfigValidationTest(unittest.TestCase):
             ("[timeouts]\nsetup_sec = true\n", "timeouts.setup_sec"),
             ("[timeouts]\nverify_sec = 0\n", "timeouts.verify_sec"),
             ("[timeouts]\nqueue_poll_sec = 0\n", "timeouts.queue_poll_sec"),
+            ("[timeouts]\nqueue_wait_sec = -1\n", "timeouts.queue_wait_sec"),
+            ("[timeouts]\nqueue_wait_sec = \"1\"\n", "timeouts.queue_wait_sec"),
+            ("[timeouts]\nqueue_wait_sec = true\n", "timeouts.queue_wait_sec"),
+            ("[timeouts]\nqueue_wait_sec = nan\n", "timeouts.queue_wait_sec"),
+            ("[timeouts]\nqueue_wait_sec = inf\n", "timeouts.queue_wait_sec"),
+            ("[timeouts]\nqueue_wait_sec = 1" + "0" * 400 + "\n", "timeouts.queue_wait_sec"),
             ("[advisor]\nprovider = \"\"\n", "advisor.provider"),
             ("[advisor]\nmode = \"bogus\"\n", "advisor.mode"),
             ("[advisor]\ntimeout_ms = 0\n", "advisor.timeout_ms"),
@@ -46,6 +52,27 @@ class ConfigValidationTest(unittest.TestCase):
                         load_config(home)
                     self.assertEqual(ctx.exception.code, "config_invalid")
                     self.assertIn(field, ctx.exception.message)
+
+
+    def test_queue_wait_sec_default_template_and_valid_values(self):
+        self.assertIn("queue_wait_sec = 0", CONFIG_TEMPLATE)
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            default_home = tmp_path / "default_home"
+            default_home.mkdir()
+            self.assertEqual(load_config(default_home)["timeouts"]["queue_wait_sec"], 0)
+            cases = [
+                ("[timeouts]\nqueue_wait_sec = 0\n", 0),
+                ("[timeouts]\nqueue_wait_sec = 0.25\n", 0.25),
+                ("[timeouts]\nqueue_wait_sec = 3600\n", 3600),
+            ]
+            for index, (text, expected) in enumerate(cases):
+                home = tmp_path / f"home_{index}"
+                home.mkdir()
+                write_file(home / "config.toml", text)
+                with self.subTest(text=text):
+                    cfg = load_config(home)
+                    self.assertEqual(cfg["timeouts"]["queue_wait_sec"], expected)
 
 
 class AgentConfigReportTest(unittest.TestCase):

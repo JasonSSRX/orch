@@ -189,7 +189,7 @@ class LauncherContractTest(unittest.TestCase):
             encoding="utf-8", errors="replace", timeout=30, env=env,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.strip(), "orch 0.2.6")
+        self.assertEqual(proc.stdout.strip(), "orch 0.2.7")
 
     def test_unset_orch_python_keeps_py_then_python_order(self):
         with temp_dir() as tmp:
@@ -218,7 +218,7 @@ class LauncherContractTest(unittest.TestCase):
                 encoding="utf-8", errors="replace", timeout=30, env=env,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertEqual(proc.stdout.strip(), "orch 0.2.6")
+            self.assertEqual(proc.stdout.strip(), "orch 0.2.7")
             self.assertTrue(py_marker.exists())
             self.assertFalse(python_marker.exists())
 

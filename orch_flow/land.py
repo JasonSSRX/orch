@@ -17,12 +17,14 @@ from .common import (
     default_accept_dir,
     group_evidence_error,
     group_snapshot,
+    annotate_gate_evidence,
     report_directory,
     run_orch,
     subject_kind,
     timestamp,
     truncate,
     unwrap,
+    validate_gate_evidence,
     write_json,
 )
 from .precheck import _read_allow_file, run_isolated_gate, run_precheck
@@ -137,6 +139,11 @@ def _accept_text(output: dict[str, Any], plan: str | None, changed: list[str], d
     gate = output["main_gate"]
     cleanup = output["cleanup"]
     files = "\n".join(f"- `{item}`" for item in changed) or "- （无）"
+    def gate_evidence(label: str, value: dict[str, Any]) -> str:
+        if value.get("reused") is True:
+            return (f"{label}：{value.get('status')}（复用 precheck 证据，来源报告 `{value.get('reused_from')}`，"
+                    f"原始耗时 {value.get('gate_sec')} 秒，原始日志 `{value.get('gate_log') or '无'}`）")
+        return f"{label}：{value.get('status')}（隔离 gate，目标提交 target_commit），耗时 {value.get('gate_sec')} 秒，日志 {value.get('gate_log') or '无'}"
     return f"""# 验收收尾草稿
 
 **自动生成草稿（待 MainAgent 审核补全）**
@@ -162,10 +169,10 @@ def _accept_text(output: dict[str, Any], plan: str | None, changed: list[str], d
 ## 证据
 
 - precheck 报告：{output.get('precheck_report') or '未生成'}
-- worktree gate：{worktree_gate.get('status', '未知')}（隔离 gate，目标提交 target_commit）
+- {gate_evidence('worktree gate', worktree_gate)}
 - review 报告：{output.get('review_report') or '未找到'}（PASS）
 - review meta：{output.get('review_meta') or '未找到'}（target_commit `{output.get('target_commit') or '未知'}`）
-- 主仓库 gate：{gate.get('status')}（隔离 gate，目标提交 target_commit），耗时 {gate.get('gate_sec')} 秒，日志 {gate.get('gate_log') or '无'}
+- {gate_evidence('主仓库 gate', gate)}
 - cleanup：cleaned={cleanup.get('cleaned')}，skipped={cleanup.get('skipped')}，reason={cleanup.get('reason') or '无'}，warning={cleanup.get('warning') or '无'}
 - gate 后 git status --porcelain：{final_status or '干净'}
 - gate 后 HEAD：{final_head or '无法读取'}
@@ -204,10 +211,12 @@ def run_land(args: Any) -> tuple[int, dict[str, Any]]:
     report_path = report_dir / f"land_{args.task_id}_{stamp}.json"
     output: dict[str, Any] = {
         "ok": False, "applied": False, "dry_run": not bool(args.apply), "would_merge": False,
-        "task_id": str(args.task_id), "project_id": None, "branch": None, "task_title": None,
+        "task_id": str(args.task_id), "input": {"precheck_report": (str(args.precheck_report) if getattr(args, "precheck_report", None) is not None else None)},
+        "project_id": None, "branch": None, "task_title": None,
         "old_head": None, "target_commit": None, "precheck_report": None,
         "review_report": None, "review_meta": None,
-        "main_gate": {"status": "not_run", "gate_exit": None, "gate_sec": None, "gate_log": None},
+        "main_gate": {"status": "not_run", "gate_exit": None, "gate_sec": None, "gate_log": None,
+                      "executed": False, "reused": False, "reused_from": None},
         "cleanup": {"ok": None, "cleaned": None, "skipped": False, "reason": None, "warning": None}, "accept_path": None,
         "rolled_back": None, "rollback_exit": None, "rollback_head": None, "rollback_stderr": None,
         "rollback_error": None, "failures": [], "warnings": [], "error": None,
@@ -233,6 +242,7 @@ def run_land(args: Any) -> tuple[int, dict[str, Any]]:
     pre_args = SimpleNamespace(
         task_id=args.task_id, allow=args.allow or [], allow_file=args.allow_file or [], no_gate=False,
         no_scope_check=bool(args.no_scope_check), gate_timeout=args.gate_timeout, report_dir=str(report_dir),
+        precheck_report=getattr(args, "precheck_report", None),
     )
     try:
         pre_code, pre_output = run_precheck(pre_args)
@@ -241,6 +251,10 @@ def run_land(args: Any) -> tuple[int, dict[str, Any]]:
     output["precheck_report"] = pre_output.get("report_path")
     output["precheck"] = pre_output
     if pre_code != 0 or pre_output.get("ok") is not True:
+        invalid = next((item for item in pre_output.get("failures", [])
+                        if isinstance(item, dict) and item.get("check") == "gate_evidence_invalid"), None)
+        if invalid:
+            return fail("precheck", "gate_evidence_invalid", str(invalid.get("message") or "证据无效"))
         return fail("precheck", "precheck_failed", "precheck 未通过")
     pre_gate = pre_output.get("gate") if isinstance(pre_output.get("gate"), dict) else {}
     if pre_gate.get("status") == "skipped_no_verify_cmd":
@@ -311,7 +325,8 @@ def run_land(args: Any) -> tuple[int, dict[str, Any]]:
         return fail("main_repo", "not_fast_forward", ancestor_error or "target_commit 不是主分支的后代")
     output["old_head"] = old_head
     output["would_merge"] = True
-    output["checks"] = {"base_branch": base_ref, "main_clean": True, "review_commit_matches_tip": True, "fast_forward": True}
+    output["checks"] = {"base_branch": base_ref, "main_clean": True, "review_commit_matches_tip": True,
+                        "fast_forward": True, "main_gate_reused": False}
     if not args.apply:
         output["stage"] = "preflight_passed"
         _save(output, report_path)
@@ -368,16 +383,31 @@ def run_land(args: Any) -> tuple[int, dict[str, Any]]:
         return fail("merge", "merge_head_mismatch", merged_error or f"合并后 HEAD 为 {merged_head}")
     output["applied"] = True
     output["dry_run"] = False
-    output["main_gate"]["gate_log"] = str(report_dir / f"land_{args.task_id}_{stamp}_maingate.log")
-    try:
-        gate = run_isolated_gate(
-            str(repo), target_commit, verify_cmd, int(args.gate_timeout),
-            Path(output["main_gate"]["gate_log"]),
-            setup_cmd=str(project.get("setup_cmd") or "").strip(),
-            task_worktree=str(worktree),
-        )
-    except Exception as exc:
-        gate = {"status": "failed", "gate_exit": None, "gate_sec": 0, "gate_log": output["main_gate"]["gate_log"], "tail": [str(exc)]}
+    setup_cmd = str(project.get("setup_cmd") or "").strip()
+    explicit_precheck_report = getattr(args, "precheck_report", None)
+    evidence_source = explicit_precheck_report if explicit_precheck_report is not None else pre_output.get("report_path")
+    gate, evidence_error = validate_gate_evidence(
+        evidence_source, task_id=str(args.task_id), project_id=project_id, repo_root=repo,
+        target_commit=target_commit, verify_cmd=verify_cmd, setup_cmd=setup_cmd,
+    ) if evidence_source else (None, "precheck 报告路径缺失")
+    if gate is not None:
+        output["checks"]["main_gate_reused"] = True
+    else:
+        output["warnings"].append(f"无法复用 precheck gate 证据，已重新执行主 gate：{evidence_error}")
+        gate_log = str(report_dir / f"land_{args.task_id}_{stamp}_maingate.log")
+        try:
+            gate = run_isolated_gate(
+                str(repo), target_commit, verify_cmd, int(args.gate_timeout), Path(gate_log),
+                setup_cmd=setup_cmd, task_worktree=str(worktree),
+            )
+        except Exception as exc:
+            gate = {"status": "failed", "gate_exit": None, "gate_sec": 0, "gate_log": gate_log, "tail": [str(exc)]}
+        gate.update({"executed": True, "reused": False, "reused_from": None})
+        if gate.get("status") == "passed":
+            gate = annotate_gate_evidence(
+                gate, task_id=str(args.task_id), project_id=project_id, repo_root=repo,
+                target_commit=target_commit, verify_cmd=verify_cmd, setup_cmd=setup_cmd,
+            )
     output["main_gate"] = {key: value for key, value in gate.items() if key != "tail"}
     if gate.get("status") != "passed":
         reset_code, _, reset_error = _git(repo, "reset", "--keep", old_head)

@@ -10,10 +10,12 @@ from .group_lock import acquire_group_lock, group_lock_busy
 from .process import terminate_worker
 from .projects import get_project
 from .prompt_ops import prepare_turn_files, read_prompt_file
+from .registration import make_registration_snapshot, snapshots_match
+from .state_machine import transition
 from .task_support import CAPABILITY_FOR, latest_turn
 from .tasks import (
     CLOSED_GROUP_STATUSES, _assert_not_readonly_violation,
-    _exc_summary, get_task, get_turn,
+    _exc_summary, get_task,
 )
 from .util import cleanup_run_dir, new_id, now_iso, parse_duration
 
@@ -212,72 +214,152 @@ def _retry_locked(conn, cfg, home, args, task):
     _assert_not_readonly_violation(conn, task)
     project = get_project(conn, task["project_id"])
     explicit_timeout = getattr(args, "timeout", None) is not None
+    task_id = task["id"]
     turn_id = None
     run_dir = None
     worker_pid = None
     worker_token = None
     turn_no = None
     stage = "register"
+    prompt_info = None
+    decision = None
     try:
         conn.execute("BEGIN IMMEDIATE")
-        task = get_task(conn, task["id"])
+        task = get_task(conn, task_id)
         _check_parent_open(conn, task, "retry")
         _check_retryable(task)
         _check_worktree(task)
         _assert_not_readonly_violation(conn, task)
         prompt_info = _resolve_prompt(conn, task, args)
-        original_prompt_path = prompt_info["path"]
-        prompt_text = prompt_info["text"]
         timeout_sec = _resolve_timeout(args, task, cfg)
-        turn_id = new_id("turn")
         max_turn = db.fetchone(
-            conn, "SELECT MAX(turn_no) AS m FROM task_turns WHERE task_id = ?", (task["id"],),
+            conn, "SELECT MAX(turn_no) AS m FROM task_turns WHERE task_id = ?", (task_id,),
         )["m"] or 0
         turn_no = int(max_turn) + 1
-        stage = "prepare"
-        run_dir = Path(home) / "runs" / task["id"] / f"turn_{turn_no}"
-        run_dir, turn_prompt_path = prepare_turn_files(home, task["id"], turn_no, prompt_text)
-        stage = "register"
-        now = now_iso()
-        cur = conn.execute(
-            "UPDATE tasks SET status = 'queued', error_code = NULL, exit_code = NULL,"
-            " duration_ms = NULL, worker_pid = NULL, worker_token = NULL,"
-            " agent_pid = NULL, agent_token = NULL, verify_status = NULL,"
-            " conflict_files = '[]', agent_session_id = NULL, active_turn_id = ?,"
-            " prompt_path = ?, turn_count = ?, timeout_sec = ?,"
-            " retry_count = retry_count + 1, updated_at = ? WHERE id = ?",
-            (turn_id, original_prompt_path, turn_no, timeout_sec, now, task["id"]),
-        )
-        if cur.rowcount != 1:
-            raise RuntimeError("task row disappeared during retry")
-        conn.execute(
-            "INSERT INTO task_turns (id, task_id, turn_no, prompt_path, run_dir, status, created_at)"
-            " VALUES (?, ?, ?, ?, ?, 'queued', ?)",
-            (turn_id, task["id"], turn_no, str(turn_prompt_path), str(run_dir), now),
-        )
+        conn.execute("ROLLBACK")
+
         stage = "advisor"
-        task = get_task(conn, task["id"])
-        turn = get_turn(conn, turn_id)
+        turn_id = new_id("turn")
+        prompt_text = prompt_info["text"]
+        prompt_sha = prompt_info["sha256"]
+        original_prompt_path = prompt_info["path"]
+        draft = dict(task)
+        draft["timeout_sec"] = timeout_sec
+        turn = {
+            "id": turn_id, "turn_no": turn_no,
+            "run_dir": str(Path(home) / "runs" / task_id / f"turn_{turn_no}"),
+        }
         decision = _advisor_evaluate(
-            conn, cfg, home, task, turn, project, prompt_text, explicit_timeout,
+            conn, cfg, home, draft, turn, project, prompt_text, explicit_timeout,
         )
-        if decision.get("applied_timeout"):
-            conn.execute(
-                "UPDATE tasks SET timeout_sec = ?, updated_at = ? WHERE id = ?",
-                (int(decision["applied_timeout"]), now_iso(), task["id"]),
+
+        for attempt in range(2):
+            stage = "register"
+            conn.execute("BEGIN IMMEDIATE")
+            current_task = get_task(conn, task_id)
+            _check_parent_open(conn, current_task, "retry")
+            _check_retryable(current_task)
+            _check_worktree(current_task)
+            _assert_not_readonly_violation(conn, current_task)
+            current_project = get_project(conn, current_task["project_id"])
+            current_prompt = _resolve_prompt(conn, current_task, args)
+            current_timeout = _resolve_timeout(args, current_task, cfg)
+            current_max = db.fetchone(
+                conn, "SELECT MAX(turn_no) AS m FROM task_turns WHERE task_id = ?",
+                (task_id,),
+            )["m"] or 0
+            current_no = int(current_max) + 1
+            current_draft = dict(current_task)
+            current_draft["timeout_sec"] = current_timeout
+            current_turn = {
+                "id": turn_id, "turn_no": current_no,
+                "run_dir": str(Path(home) / "runs" / task_id / f"turn_{current_no}"),
+            }
+            current_snapshot = make_registration_snapshot(
+                current_draft, current_turn, current_project,
+                current_prompt["text"], decision["snapshot"]["decision_type"],
             )
-        stage = "spawn"
-        worker_pid = spawn_worker(home, task["id"], turn_id, prompt_text)
-        worker_token = process_start_token(worker_pid)
-        stage = "commit"
-        cur = conn.execute(
-            "UPDATE tasks SET worker_pid = ?, worker_token = ?, updated_at = ?"
-            " WHERE id = ? AND active_turn_id = ?",
-            (worker_pid, worker_token, now_iso(), task["id"], turn_id),
-        )
-        if cur.rowcount != 1:
-            raise RuntimeError("task row disappeared during retry registration")
-        conn.execute("COMMIT")
+            drifted = not snapshots_match(decision.get("snapshot"), current_snapshot)
+            if prompt_info["source"] == "explicit" and current_prompt["sha256"] != prompt_sha:
+                drifted = True
+            if drifted:
+                conn.execute("ROLLBACK")
+                if attempt:
+                    task = get_task(conn, task_id)
+                    _check_parent_open(conn, task, "retry")
+                    _check_retryable(task)
+                    _check_worktree(task)
+                    _assert_not_readonly_violation(conn, task)
+                    raise RuntimeError("registration snapshot changed twice")
+                turn_no = current_no
+                timeout_sec = current_timeout
+                prompt_info = current_prompt
+                prompt_text = current_prompt["text"]
+                prompt_sha = current_prompt["sha256"]
+                original_prompt_path = current_prompt["path"]
+                draft = current_draft
+                turn = current_turn
+                project = current_project
+                stage = "advisor"
+                decision = _advisor_evaluate(
+                    conn, cfg, home, draft, turn, current_project,
+                    prompt_text, explicit_timeout,
+                )
+                continue
+
+            prompt_info = current_prompt
+            original_prompt_path = current_prompt["path"]
+            prompt_text = current_prompt["text"]
+            prompt_sha = current_prompt["sha256"]
+            turn_no = current_no
+            timeout_sec = current_timeout
+            task = current_task
+            stage = "prepare"
+            run_dir = Path(home) / "runs" / task_id / f"turn_{turn_no}"
+            run_dir, turn_prompt_path = prepare_turn_files(home, task_id, turn_no, prompt_text)
+            stage = "register"
+            now = now_iso()
+            cur = transition(
+                conn, "task", task_id, "queued", from_statuses=(current_task["status"],),
+                fields={
+                    "error_code": None, "exit_code": None, "duration_ms": None,
+                    "worker_pid": None, "worker_token": None, "agent_pid": None,
+                    "agent_token": None, "verify_status": None, "conflict_files": "[]",
+                    "agent_session_id": None, "active_turn_id": turn_id,
+                    "prompt_path": original_prompt_path, "turn_count": turn_no,
+                    "timeout_sec": timeout_sec,
+                    "retry_count": int(current_task["retry_count"] or 0) + 1,
+                    "updated_at": now,
+                },
+            )
+            if cur != 1:
+                raise RuntimeError("task row disappeared during retry")
+            conn.execute(
+                "INSERT INTO task_turns (id, task_id, turn_no, prompt_path, run_dir, status, created_at)"
+                " VALUES (?, ?, ?, ?, ?, 'queued', ?)",
+                (turn_id, task_id, turn_no, str(turn_prompt_path), str(run_dir), now),
+            )
+            tasks._persist_decision(conn, home, decision)
+            if decision.get("applied_timeout"):
+                conn.execute(
+                    "UPDATE tasks SET timeout_sec = ?, updated_at = ? WHERE id = ?",
+                    (int(decision["applied_timeout"]), now_iso(), task_id),
+                )
+            stage = "spawn"
+            worker_pid = spawn_worker(home, task_id, turn_id, prompt_text)
+            worker_token = process_start_token(worker_pid)
+            stage = "commit"
+            cur = conn.execute(
+                "UPDATE tasks SET worker_pid = ?, worker_token = ?, updated_at = ?"
+                " WHERE id = ? AND active_turn_id = ?",
+                (worker_pid, worker_token, now_iso(), task_id, turn_id),
+            )
+            if cur.rowcount != 1:
+                raise RuntimeError("task row disappeared during retry registration")
+            conn.execute("COMMIT")
+            break
+        else:
+            raise RuntimeError("registration snapshot changed twice")
     except Exception as exc:
         try:
             conn.execute("ROLLBACK")

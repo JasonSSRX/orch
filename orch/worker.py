@@ -8,7 +8,7 @@ from pathlib import Path
 from . import db, git_ops
 from .adapters import create_adapter
 from .adapters.base import safe_session_id
-from .config import OUTPUT_DEFAULTS, ensure_home, load_agent, load_config
+from .config import OUTPUT_DEFAULTS, ensure_home, load_agent, load_config, orch_home
 from .errors import OrchError
 from .process import (
     assign_pid_to_job, close_job_handle, close_process_handles, create_anonymous_job,
@@ -26,10 +26,51 @@ from .worker_helpers import (
 )
 from .worker_meta import early_failure_meta, ownership_lost_meta, write_meta
 from .worker_state import _finish_db, _try_claim, resolve_kill_protection
+from .worker_queue import append_run_log, wait_for_claim, wait_for_rows
 run_git = _util_run_git
+
+
+def _log_startup_error(home, task_id, turn_id, stage, exc):
+    try:
+        log_home = orch_home() if home is None else home
+        error = redact(f"{type(exc).__name__}: {exc}")[:500]
+        error = error.replace("\r", " ").replace("\n", " ")
+        safe_turn_id = str(turn_id).replace("\r", " ").replace("\n", " ")
+        line = (
+            f"worker_boot_startup_error task_id={task_id} turn_id={safe_turn_id}"
+            f" pid={os.getpid()} stage={stage} error={error}"
+        )
+        append_run_log(log_home, task_id, "worker_boot.log", line)
+    except Exception:
+        pass
+
+
 def _finalize_git(task, run_dir, cfg=None):
     runner = run_git if run_git is not _util_run_git else None
     return git_ops.finalize_git(task, run_dir, cfg, git_runner=runner)
+
+
+def _finish_turn(conn, task_id, turn_id, run_dir, status, exit_code, error_code,
+                 session_id, duration_ms):
+    ok = _finish_db(conn, task_id, turn_id, status, exit_code, error_code, session_id, duration_ms)
+    if ok:
+        return True
+    task_row = db.fetchone(conn, "SELECT status FROM tasks WHERE id = ?", (task_id,))
+    turn_row = db.fetchone(conn, "SELECT status FROM task_turns WHERE id = ?", (turn_id,))
+    task_status = task_row["status"] if task_row else None
+    turn_status = turn_row["status"] if turn_row else None
+    if task_status == "cancelled" or turn_status == "cancelled":
+        append_text_safe(
+            Path(run_dir) / "worker.log",
+            f"finish_db_skipped reason=cancelled task_id={task_id} turn_id={turn_id}"
+            f" task_status={task_status} turn_status={turn_status}",
+        )
+        return False
+    raise RuntimeError(
+        f"finish_db_rejected task_id={task_id} turn_id={turn_id}"
+        f" task_status={task_status} turn_status={turn_status}"
+    )
+
 
 def _execute(conn, cfg, home, task, turn, prompt_text, worker_job_ok=False,
              worker_job_required=False):
@@ -66,8 +107,8 @@ def _execute(conn, cfg, home, task, turn, prompt_text, worker_job_ok=False,
             task, turn, project, mode, started_at, duration_ms,
             "prompt_missing", "prompt_missing", kill_protection, adapter.kind,
         ))
-        _finish_db(conn, task_id, turn_id, "failed", None, "prompt_missing",
-                   task.get("agent_session_id"), duration_ms)
+        _finish_turn(conn, task_id, turn_id, run_dir, "failed", None, "prompt_missing",
+                     task.get("agent_session_id"), duration_ms)
         return
     prompt = str(prompt_text)
     ok, setup_error = _run_setup(project, task, turn, run_dir, cfg)
@@ -78,8 +119,8 @@ def _execute(conn, cfg, home, task, turn, prompt_text, worker_job_ok=False,
             task, turn, project, mode, started_at, duration_ms,
             "setup_failed", setup_error, kill_protection, adapter.kind,
         ))
-        _finish_db(conn, task_id, turn_id, "failed", None, "setup_failed",
-                   task.get("agent_session_id"), duration_ms)
+        _finish_turn(conn, task_id, turn_id, run_dir, "failed", None, "setup_failed",
+                     task.get("agent_session_id"), duration_ms)
         return
     if not owns_turn(conn, task_id, turn_id):
         current_task = db.fetchone(conn, "SELECT status FROM tasks WHERE id = ?", (task_id,))
@@ -355,7 +396,8 @@ def _execute(conn, cfg, home, task, turn, prompt_text, worker_job_ok=False,
     if readonly_error:
         meta["readonly_error"] = readonly_error
     write_meta(run_dir, meta)
-    _finish_db(conn, task_id, turn_id, status, exit_code, error_code, session_id, duration_ms)
+    _finish_turn(conn, task_id, turn_id, run_dir, status, exit_code, error_code,
+                 session_id, duration_ms)
 
 def worker_main(task_id, turn_id):
     try:
@@ -368,47 +410,67 @@ def worker_main(task_id, turn_id):
     home = None
     conn = None
     try:
-        home = ensure_home()
-        cfg = load_config(home)
-        conn = db.connect(home)
-    except Exception:
-        return 1
-    try:
-        missing_deadline = time.monotonic() + 10.0
-        while True:
+        try:
+            home = ensure_home()
+        except Exception as exc:
+            _log_startup_error(None, task_id, turn_id, "ensure_home", exc)
+            return 1
+        try:
+            cfg = load_config(home)
+        except Exception as exc:
+            _log_startup_error(home, task_id, turn_id, "load_config", exc)
+            return 1
+        try:
+            conn = db.connect(home)
+        except Exception as exc:
+            _log_startup_error(home, task_id, turn_id, "db_connect", exc)
+            return 1
+        queue_exc = None
+        outcome = None
+        try:
+            if wait_for_rows(conn, task_id, turn_id, timeout_sec=10.0) is None:
+                append_run_log(
+                    home, task_id, "worker_boot.log",
+                    f"worker_boot_missing_task task_id={task_id} turn_id={turn_id}"
+                    f" pid={os.getpid()}",
+                )
+                return 1
+            outcome = wait_for_claim(conn, cfg, home, task_id, turn_id)
+        except Exception as exc:
+            queue_exc = exc
+        if queue_exc is not None:
+            append_run_log(
+                home, task_id, "worker_boot.log",
+                f"worker_queue_db_error task_id={task_id} turn_id={turn_id}"
+                f" pid={os.getpid()}"
+                f" error={redact(f'{type(queue_exc).__name__}: {queue_exc}')}",
+            )
+            return 1
+        if outcome == "wait_db_error":
+            append_run_log(
+                home, task_id, "worker_boot.log",
+                f"worker_queue_db_error task_id={task_id} turn_id={turn_id}"
+                f" pid={os.getpid()} detail=wait_for_claim_returned_wait_db_error",
+            )
+            return 1
+        if outcome in ("stopped", "queue_timeout"):
+            return 0
+        try:
             task = db.fetchone(conn, "SELECT * FROM tasks WHERE id = ?", (task_id,))
             turn = db.fetchone(conn, "SELECT * FROM task_turns WHERE id = ?", (turn_id,))
-            if not task or not turn:
-                if time.monotonic() >= missing_deadline:
-                    return 0
-                time.sleep(0.05)
-                continue
-            if task["status"] == "cancelled" or turn["status"] == "cancelled":
-                return 0
-            if task["status"] != "queued" or turn["status"] != "queued":
-                return 0
-            try:
-                reconcile_dead_workers(conn)
-            except Exception:
-                pass
-            if _try_claim(conn, cfg, task_id, turn_id):
-                break
-            time.sleep(max(0.05, float(cfg.get("timeouts", {}).get("queue_poll_sec", 0.2))))
-        if job_required and not job_ok:
-            append_text_safe(Path(turn["run_dir"]) / "worker.log", "job_object_unavailable")
-        task = db.fetchone(conn, "SELECT * FROM tasks WHERE id = ?", (task_id,))
-        turn = db.fetchone(conn, "SELECT * FROM task_turns WHERE id = ?", (turn_id,))
-        _execute(
-            conn, cfg, home, task, turn, prompt_text,
-            worker_job_ok=job_ok, worker_job_required=job_required,
-        )
-    except Exception as exc:
-        error_code = exc.code if isinstance(exc, OrchError) else "worker_error"
-        fail_worker_error(conn, home, task_id, turn_id, exc, error_code=error_code)
+            if job_required and not job_ok:
+                append_text_safe(Path(turn["run_dir"]) / "worker.log", "job_object_unavailable")
+            _execute(
+                conn, cfg, home, task, turn, prompt_text,
+                worker_job_ok=job_ok, worker_job_required=job_required,
+            )
+        except Exception as exc:
+            error_code = exc.code if isinstance(exc, OrchError) else "worker_error"
+            fail_worker_error(conn, home, task_id, turn_id, exc, error_code=error_code)
+        return 0
     finally:
         if conn is not None:
             try:
                 conn.close()
             except Exception:
                 pass
-    return 0

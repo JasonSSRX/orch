@@ -2,6 +2,35 @@
 
 本项目的所有重要变更都记录在此文件中。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.2.7] - 2027-01-01
+
+### Added
+
+- `orch-flow land --precheck-report <path>` 支持复用绑定到同一任务、项目、仓库、提交、命令和日志的已通过隔离 gate 证据，减少 `precheck` 到 `land --apply` 的重复全量 gate；无效显式证据在合并前失败，合并后无效或缺失证据仍执行真实主 gate。
+- 新增 `timeouts.queue_wait_sec` 配置（默认 `0`）：`0` 禁用等待上限并保持原有无限排队等待，正数（秒，允许小数）启用 queued 任务有界等待；预算耗尽时以 CAS 将任务与 turn 收敛为 `failed/queue_timeout`，并向该 turn 的 `worker.log` 追加含 `queue_timeout` 与 `wait_sec=` 的摘要。新增 `queue_timeout` 错误码（仅作为任务/turn 的 `error_code` 与日志文本，不是 CLI 错误信封，也不同于 `wait_timeout` 与运行 `timeout`），失败后可按既有规则 `task retry`。
+- B3 终态与对账可观测：新增 `orch/orphan_ops.py::startup_reconcile_warnings`、`orch/process.py::process_alive_verified` 与 `job_exists`、`orch/task_ops.py::_worker_alive`、`orch/worker.py::_finish_turn`；`task status` 的 `worker_alive`、`task cancel --json` 的条件 `warnings` 与启动对账成功 payload 的 `reconcile_warnings` 及 stderr `WARNING:` 行为见 `README.md`。
+- P6 集中状态机：新增薄模块 `orch/state_machine.py`（状态常量、task/turn/group 迁移表、字段白名单、`transition()`/`transition_where()` SQL 前校验与参数绑定），生产代码所有状态 UPDATE 汇聚到该单点入口；`tests/test_state_transitions.py` 覆盖迁移表、参数校验、行为回归与 AST 静态守卫。`README.md` 同步迁移表与残余边界。
+
+### Changed
+
+- queued worker 队列阶段加固：任务/turn 缺失等待 10 秒后不再返回 0 伪装成功，改为返回非零并尽力向已存在任务目录的 `runs/<task_id>/worker_boot.log` 追加 `worker_boot_missing_task ...` 诊断（不创建目录、不写数据库；`task logs` 不读取该文件），后续由既有 `reconcile_dead_workers` 收敛为 `failed/worker_lost`；队列阶段任何数据库/意外异常同样返回非零并尽力追加 `worker_queue_db_error ...`（固定前缀加脱敏摘要），不进入 `fail_worker_error`。正常排队等待行为默认不变（`queue_wait_sec = 0`），但 P7 缺行退出码与队列阶段数据库/意外异常退出行为有变化；把 `queue_wait_sec` 设为 `0` 只关闭排队超时，不恢复旧退出码，完整回退需回退代码提交。`README.md` 已同步配置、排队语义、错误码与升级影响说明。
+- B5 方案 A：预拆 `cli.py` 与 `integration.py` 的纯内部辅助模块，行为无变化；worker 仅在 `ensure_home`、`load_config`、`db_connect` 三阶段失败时尽力追加脱敏的 `worker_boot_startup_error` 启动诊断。该诊断不重定向 spawn 的 stdout/stderr，不在每次 spawn 创建 `worker_boot.log`，日志写失败不改变返回码。
+- `task submit`、`task continue`、`task retry` 缩短 SQLite `BEGIN IMMEDIATE` 写事务持锁时间：Advisor provider 子进程评估移到事务外，最终事务内重读并复核任务、父组、项目、turn 与显式 prompt 快照后再落盘、写入决策行、应用 timeout、启动 worker 并提交。`task continue`/`task retry` 快照漂移时在事务外最多重评估一次；第二次仍漂移则回滚、重读并重跑普通业务校验并保证零残留，业务状态异常保留既有错误码，业务状态正常而仅快照漂移时返回 `worker_spawn_failed`。`task submit` 的草稿字段在登记前不可变，`project.kind` 变化按登记失败处理（零残留、不重评估）。`recent_task_count` 等非关键统计漂移不触发失败；显式 prompt 内容变化触发单次重评估且不报 `prompt_changed`，stored prompt 变化仍返回 `prompt_changed`。
+- `project_guard.json` 默认测试命令按 `AGENTS.md` 回退口径从 `python scripts/run_tests_parallel.py` 切回 `python -m unittest discover -s tests -v`：并行 runner 在最终全量门禁中连续两次出现负载相关时序失败（`task wait`、`precheck` gate 超时和 `cmd` 子进程 pid 文件等待），不再尝试第二轮并行。并行 runner 与 `tests/test_run_tests_parallel.py` 保留为可选工具，后续单独调优后再评估启用。
+- P3 启动对账失败不再静默：异常与部分清理错误经脱敏后输出到 stderr 的 `WARNING:` 行，成功 JSON payload 在告警非空时追加 `reconcile_warnings`；错误信封不新增该字段，退出码、成功 JSON 单行 stdout 与 `watch`/`task retry --dry-run` 跳过对账的契约不变，对账失败不阻断主命令。
+- P4 worker 收尾写库被拒不再忽略：按真值判定 `_finish_db`，取消态追加 `finish_db_skipped reason=cancelled ...` 并保持 cancelled，非取消态抛 `finish_db_rejected ...` 由 `worker_main` 既有异常处理收敛为 `failed/worker_error`；`fail_worker_error` 改为追加写 `worker.log`，保留既有诊断行与独立新行开始的 traceback。兼容影响：取消竞态不再被静默忽略，日志从覆盖改为追加，错误信封与退出码不变。
+- P5 收紧缺 token 的 worker 存活判定与降级取消告警：`process_alive_token(pid, None)` 与 group 锁保守语义保持不变；worker 侧改用 `process_alive_verified`（缺 token 为 False）与 `job_exists`（权限/跨完整性级别访问失败 fail-closed，仅作缺 token 时保守回退），`reconcile_dead_workers` 跳过自身 pid；取消路径在 job 终止失败且缺 token 时不调用裸 PID 终止，返回条件 `warnings`（`worker_kill_unverified`、`agent_kill_unverified`，文本模式 `warnings: [...]`）并追加 `worker_terminate_unverified pid=... reason=missing_token` / `agent_terminate_unverified pid=... reason=missing_token` 日志。兼容影响：无 token 的陈旧 running 行更易被收敛为 `failed/worker_lost`，正常取消与有 token 路径的响应键不变；Windows job 创建失败加缺 token 双重降级仍 fail-closed。
+
+- P6 方案 A（含 U1）状态写入收口：`update_group_fenced` 含 `status` 时仅允许当前 `integrating` 且 run_id 匹配的目标 `verified|needs_integration|failed`，其它目标（含 `integrating`、未知/非字符串）、当前状态非 `integrating` 或 run_id 不匹配统一返回既有 `integration_fenced` 且不写库；不含 `status` 的动态字段更新、CLI 参数/配置/正常路径输出、事务边界、CAS/rowcount 与并发语义不变。不修改 DB schema/`SCHEMA_VERSION`、不加 CHECK/触发器；直接 SQL 或历史遗留未知状态仍可绕过迁移表，作为已知边界记录于 `README.md`。
+
+- 版本升至 `0.2.7`，同步代码、配置、文档与测试中的当前版本引用；历史 `0.2.6` 及更早条目保留。
+
+### Fixed
+
+- 修复 `advisor.mode = "off"` 时 `task submit` 因 prepared decision 缺少顶层 `decision_type` 触发 `KeyError`、被误映射为 `worker_spawn_failed` 的回归；off 模式行为不变，仍不产生决策行与 Advisor 目录。
+- 修复启动对账异常静默吞错、worker 终态写库被拒静默忽略与 `fail_worker_error` 覆盖既有 `worker.log` 诊断的问题；缺 token 且无 job 可终止的取消/对账不再以裸 PID 终止，改为留痕与告警。
+- 修复 Windows 8.3 短路径下 task inbox 临时目录过滤失效；orch-flow CLI 对 stdout/stderr 采用替换编码错误，避免 cp1252 管道下无子命令 help 崩溃；同步修正相关测试路径断言。
+
 ## [0.2.6] - 2026-12-31
 
 ### Added

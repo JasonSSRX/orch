@@ -25,7 +25,17 @@ bin\orch-flow.cmd land <task_id> --allow "src/*.py" --allow "tests/*.py"
 
 JSON 报告始终含 `capacity_policy` 与 `capacity`。显式 agent 使用 `bypass`，容量未评估的校验或路由失败使用 `not_evaluated`，禁用策略使用 `disabled`，启用策略使用 `least_pressure`。启用成功时 `capacity` 含全局 running、queued、limit、full、去重候选数和选中候选快照。每条启用路径 attempt 含 agent、route_index、decision、reason 与容量指标。reason 包括 `selected_least_pressure`、`not_selected_busier`、`not_selected_route_priority`、`missing_or_disabled`、`capability_mismatch`、`all_candidates_unavailable`、`agent_list_failed`、`capacity_unavailable` 和 `submit_failed` 等。`error` 截断到 300 个字符，并对指定环境变量值做脱敏。报告不写 prompt 正文与凭据，`routing_file` 和 `report_path` 仍保存实际文件路径。
 
-`land` 默认只运行检查并生成报告，不合并、不清理任务，也不写 accept 草稿。只有显式指定 `--apply` 才会复核状态，执行本地 `git merge --ff-only`、在隔离 checkout 运行目标提交的主 gate、请求任务 cleanup 并创建 accept 草稿。gate 失败时会尝试回到合并前的 HEAD。cleanup 失败会记录 warning。land 永不 push，也不删除任务分支或自动解决冲突。group 使用 integration branch tip 作为 `target_commit`，apply 前会重新做 group 证据和 race 复核，cleanup 后 `worktree_cleaned=1`，该 group 一次性消费。
+`land` 默认只运行检查并生成报告，不合并、不清理任务，也不写 accept 草稿。只有显式指定 `--apply` 才会复核状态，执行本地 `git merge --ff-only`、在隔离 checkout 运行目标提交的主 gate 或复用已校验的 precheck 证据、请求任务 cleanup 并创建 accept 草稿。gate 失败时会尝试回到合并前的 HEAD。cleanup 失败会记录 warning。land 永不 push，也不删除任务分支或自动解决冲突。group 使用 integration branch tip 作为 `target_commit`，apply 前会重新做 group 证据和 race 复核，cleanup 后 `worktree_cleaned=1`，该 group 一次性消费。
+
+### Gate 证据复用
+
+`precheck` 实际执行且通过隔离 gate 后，会在 gate 对象中记录版本为 1 的证据，包括 task/project、规范化仓库路径、目标提交及其 tree OID、strip 后的 verify/setup 命令 SHA-256，以及 gate/setup 日志 SHA-256。失败、超时、清理失败、`--no-gate` 或未配置 `verify_cmd` 都不会生成可复用证据。
+
+`land --precheck-report <path>` 可显式交接一份 precheck 报告。`land` 不会扫描报告目录。`land` 先完成全部非 gate 检查并校验报告的 `ok`、任务与提交身份、隔离和清理状态、setup 状态、证据版本、实际执行/未复用标记、项目与仓库身份、tree OID、命令哈希和日志文件哈希（worktree 存在/干净等现场检查仍会执行，不会因复用而放行）。校验通过时，precheck gate 与合并后的主 gate 都引用该 gate 结果，不再执行第二次全量 gate；复用视图省略 `tail`，包含 `executed=false`、`reused=true` 和来源报告路径。
+
+显式报告缺失或无效会在合并前以 `gate_evidence_invalid` 失败。没有显式路径时，land 可将本次 precheck 报告用于主 gate 复用；合并后证据缺失或校验失败会记录 warning 并真实执行主 gate，保留 gate 失败 rollback 行为。`output.checks.main_gate_reused` 与 `main_gate.reused` 标识主 gate 是否复用。accept 草稿会标记复用来源、原始耗时和日志。传入显式报告时，worktree gate 行也会说明其复用状态。
+
+证据只从调用方明确给出的报告或本次 precheck 报告读取，不按 `report_dir` 自动发现。SHA-256 用于发现报告与日志不一致，不构成签名或来源认证。报告目录及显式路径应只交接可信、未被非授权修改的本地文件；能同时改写报告和日志的一方也能重算哈希。
 
 ## 参数与退出码
 
@@ -34,7 +44,7 @@ JSON 报告始终含 `capacity_policy` 与 `capacity`。显式 agent 使用 `byp
 - `precheck` 必须给出一个或多个 `--allow <pattern>` / `--allow-file <path>`，或明确传 `--no-scope-check`。常用选项还包括 `--no-gate` 和正整数 `--gate-timeout`。
 - `review` 接受 `--agent`、`--allow`、`--allow-file`、`--plan`、`--spec`、正整数 `--timeout`、正整数 `--wait-timeout`、`--no-wait` 和 `--keep-worktree`。
 - `dispatch` 必须提供 `--project`、`--title`、`--permission` 和 `--prompt-file`。permission 为 `read-only` 或 `workspace-write`。可选 `--kind`、`--agent`、`--task-type`、`--timeout`、`--priority`、`--scope`、`--base-ref`、`--parent-task`、`--routing-file` 和 `--dry-run`。
-- `land` 必须给出一个或多个 `--allow` / `--allow-file`，或明确传 `--no-scope-check`。可选 `--review-report`、`--accept-dir`、`--plan`、正整数 `--gate-timeout` 和 `--apply`。
+- `land` 必须给出一个或多个 `--allow` / `--allow-file`，或明确传 `--no-scope-check`。可选 `--review-report`、`--precheck-report`、`--accept-dir`、`--plan`、正整数 `--gate-timeout` 和 `--apply`。
 - 所有正整数 timeout 参数若为零或负数，参数解析以退出码 2 结束。完整参数列表可用 `bin\orch-flow.cmd <command> --help` 查看。
 
 各命令的退出码含义如下。

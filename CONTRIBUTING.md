@@ -34,13 +34,13 @@ pwsh -NoProfile -File scripts/check.ps1
 
 MainAgent 统一回收长期记忆，子 Agent 只读并回传候选。预算耗尽或无效重复时停下报告。`CLAUDE.md` 保持指针用途，WorkBuddy、OpenCode、DSH、Trae 的专用指针先验证再添加。
 
-仓库默认测试入口是 `python scripts/run_tests_parallel.py`。它默认使用 6 个 worker，`--workers N` 接受 1–8，失败不自动重试。runner 先独占串行时间敏感测试，再按模块并行运行其余测试。时间抖动先串行复跑失败 ID 作诊断，串行通过就把该 ID 加入独占清单；独占后仍抖动，或 runner 出现漏测、重复、错误退出码、孤儿进程或卡死，立即回退到 `python -m unittest discover -s tests -v`，不再尝试第二轮并行。
+仓库默认测试入口已按回退口径切回 `python -m unittest discover -s tests -v`。并行 runner `python scripts/run_tests_parallel.py` 保留为可选工具（默认 6 个 worker，`--workers N` 接受 1–8，失败不自动重试），但在时序抖动解决前不再作为默认入口。若重新启用，时间抖动先串行复跑失败 ID 作诊断，串行通过就把该 ID 加入独占清单；独占后仍抖动，或 runner 出现漏测、重复、错误退出码、孤儿进程或卡死，立即回退到 `python -m unittest discover -s tests -v`，不再尝试第二轮并行。
 
 如果改动涉及发布脚本、打包文件、入口或安装行为，还需运行：
 
 ```powershell
 pwsh -NoProfile -File scripts/build_release.ps1 -OutDir <预览目录>
-pwsh -NoProfile -File scripts/verify_install.ps1 -Package <预览目录>\orch-v0.2.6-win64.zip
+pwsh -NoProfile -File scripts/verify_install.ps1 -Package <预览目录>\orch-v0.2.7-win64.zip
 ```
 
 发布构建先输出到预览目录，不要覆盖 `dist` 中已有的正式发布产物；正式发布才写入 `dist`。
@@ -58,7 +58,7 @@ pwsh -NoProfile -File scripts/verify_install.ps1 -Package <预览目录>\orch-v0
 - PR 描述请写清：问题/目标、实现要点、明确不做的内容、测试与验证证据、文档同步项。
 - 行为变化必须附带测试或 E2E 证据；发布相关变化附带构建/安装验证结果。
 - CI 在 `windows-latest` 上覆盖 Python 3.11 / 3.12 / 3.13；本地请至少在当前 Python 版本跑通全量 `scripts/check.ps1`。
-- 推送 `v*` tag 时 `.github/workflows/release.yml` 会自动发布：校验 tag 与 `orch/__init__.py` 的 `__version__` 一致（例如 `0.2.6` ↔ `v0.2.6`），运行全量 `scripts/check.ps1`，构建并验证 `orch-v<ver>-win64.zip`，再创建或更新 GitHub Release 附件（`orch-v<ver>-win64.zip` + `SHA256SUMS`）；发布前请确保 tag 与代码版本一致。
+- 推送 `v*` tag 时 `.github/workflows/release.yml` 会自动发布：校验 tag 与 `orch/__init__.py` 的 `__version__` 一致（例如 `0.2.7` ↔ `v0.2.7`），运行全量 `scripts/check.ps1`，构建并验证 `orch-v<ver>-win64.zip`，再创建或更新 GitHub Release 附件（`orch-v<ver>-win64.zip` + `SHA256SUMS`）；发布前请确保 tag 与代码版本一致。
 
 ## 文档同步
 

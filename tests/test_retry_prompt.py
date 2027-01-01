@@ -16,7 +16,7 @@ from orch.errors import OrchError
 
 class RetryPromptTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(temp_dir()))
+        self.root = Path(self.enterContext(temp_dir())).resolve()
         self.home = self.root / "home"
         # Setup runs only on turn 1. The same prompt can succeed on a real retry.
         project = create_project(

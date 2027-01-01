@@ -2,16 +2,20 @@ import os
 import subprocess
 import time
 import unittest
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from helpers import (
     PYTHON, execute_sql, init_home, orch_json, temp_dir, wait_until,
 )
+from orch import db, process
 from orch.process import (
-    kill_tree, process_alive_token, process_start_token, terminate_process_token,
-    worker_job_name,
+    job_exists, kill_tree, process_alive_token, process_alive_verified,
+    process_start_token, terminate_process_token, worker_job_name,
 )
+from orch.task_ops import reconcile_dead_workers
 
 
 def _now():
@@ -51,6 +55,13 @@ class ProcessTokenTest(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=10)
+
+    def test_process_alive_verified_requires_token(self):
+        token = process_start_token(os.getpid())
+        self.assertTrue(token)
+        self.assertTrue(process_alive_verified(os.getpid(), token))
+        for missing in (None, "", "wrong-token"):
+            self.assertFalse(process_alive_verified(os.getpid(), missing))
 
     def test_worker_job_name_is_validated(self):
         self.assertEqual(
@@ -164,6 +175,88 @@ class ReconcilePidReuseTest(unittest.TestCase):
                 if unrelated.poll() is None:
                     unrelated.kill()
                     unrelated.wait(timeout=10)
+
+    def test_missing_worker_token_is_not_alive_without_job(self):
+        with temp_dir() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            init_home(home)
+            now = _now()
+            execute_sql(
+                home,
+                "INSERT INTO projects (id, name, path, kind, created_at)"
+                " VALUES ('proj_notoken', 'proj_notoken', ?, 'folder', ?)",
+                (str(tmp_path), now),
+            )
+            unrelated = _spawn_sleeper()
+            try:
+                for task_id, turn_id, status in (
+                    ("task_nt_run", "turn_nt_run", "running"),
+                    ("task_nt_queue", "turn_nt_queue", "queued"),
+                ):
+                    self._insert_running_task(
+                        home, "proj_notoken", task_id, turn_id,
+                        unrelated.pid, None, None, status=status, worker_token=None,
+                    )
+                conn = db.connect(home)
+                try:
+                    cleaned = reconcile_dead_workers(conn)
+                    self.assertEqual(set(cleaned), {"task_nt_run", "task_nt_queue"})
+                    for task_id, turn_id in (
+                        ("task_nt_run", "turn_nt_run"),
+                        ("task_nt_queue", "turn_nt_queue"),
+                    ):
+                        task = db.fetchone(conn, "SELECT status, error_code FROM tasks WHERE id = ?", (task_id,))
+                        turn = db.fetchone(conn, "SELECT status, error_code FROM task_turns WHERE id = ?", (turn_id,))
+                        self.assertEqual((task["status"], task["error_code"]), ("failed", "worker_lost"))
+                        self.assertEqual((turn["status"], turn["error_code"]), ("failed", "worker_lost"))
+                finally:
+                    conn.close()
+                for task_id in ("task_nt_run", "task_nt_queue"):
+                    data, _ = orch_json(home, ["task", "status", task_id])
+                    self.assertFalse(data["worker_alive"])
+                self.assertIsNone(unrelated.poll())
+                self.assertTrue(process_alive_token(unrelated.pid, process_start_token(unrelated.pid)))
+            finally:
+                if unrelated.poll() is None:
+                    unrelated.kill()
+                    unrelated.wait(timeout=10)
+
+
+class JobExistsTest(unittest.TestCase):
+    def test_job_exists_empty_and_missing(self):
+        self.assertFalse(job_exists(""))
+        self.assertFalse(job_exists(None))
+        self.assertFalse(job_exists(r"Local\orch_w_missing_" + uuid.uuid4().hex))
+
+    def test_job_exists_windows_roundtrip(self):
+        if os.name != "nt":
+            self.assertFalse(job_exists(r"Local\orch_w_task_any_turn_any"))
+            return
+        name = f"Local\\orch_w_{os.getpid()}_{uuid.uuid4().hex}"
+        k32 = process._kernel32()
+        handle = k32.CreateJobObjectW(None, name)
+        self.assertTrue(handle)
+        try:
+            self.assertTrue(job_exists(name))
+            self.assertTrue(job_exists(name))
+        finally:
+            k32.CloseHandle(handle)
+        self.assertFalse(job_exists(name))
+
+    def test_job_exists_close_handle_failure_keeps_true(self):
+        if os.name != "nt":
+            self.assertFalse(job_exists(r"Local\orch_w_task_any_turn_any"))
+            return
+        name = r"Local\orch_w_fake_handle"
+        fake_handle = object()
+        fake_k32 = mock.Mock()
+        fake_k32.CloseHandle.side_effect = OSError("close failed")
+        with mock.patch.object(process, "open_job", return_value=fake_handle) as opened, \
+             mock.patch.object(process, "_kernel32", return_value=fake_k32):
+            self.assertTrue(job_exists(name))
+        opened.assert_called_once_with(name)
+        fake_k32.CloseHandle.assert_called_once_with(fake_handle)
 
 
 if __name__ == "__main__":

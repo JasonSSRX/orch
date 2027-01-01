@@ -9,6 +9,7 @@ from .config import enabled_agent_ids
 from .errors import OrchError
 from .security import minimal_env, redact, redact_obj
 from .util import new_id, now_iso, now_ms, run_process, write_text
+from .registration import make_registration_snapshot
 
 
 class ProviderFailure(Exception):
@@ -232,14 +233,19 @@ def build_request_context(conn, home, task, turn, project, prompt_text, decision
     }
 
 
-def evaluate_decision(conn, cfg, home, task, turn, project, prompt_text, explicit_timeout):
+def prepare_decision(conn, cfg, home, task, turn, project, prompt_text, explicit_timeout):
     advisor_cfg = cfg.get("advisor") or {}
     mode = str(advisor_cfg.get("mode") or "shadow").lower()
     if mode not in ("off", "shadow", "active"):
         mode = "shadow"
-    if mode == "off":
-        return {"decision_id": None, "applied_timeout": None, "applied_fields": [], "advice_status": "skipped"}
     decision_type = decision_type_for(turn)
+    snapshot = make_registration_snapshot(task, turn, project, prompt_text, decision_type)
+    if mode == "off":
+        return {
+            "decision_id": None, "applied_timeout": None, "applied_fields": [],
+            "advice_status": "skipped", "mode": mode, "snapshot": snapshot,
+            "decision_type": decision_type,
+        }
     decision_id = new_id("dec")
     created_at = now_iso()
     created_ms = now_ms()
@@ -263,8 +269,7 @@ def evaluate_decision(conn, cfg, home, task, turn, project, prompt_text, explici
             provider = load_provider(home, provider_id)
             max_bytes = int(provider.get("max_response_bytes") or advisor_cfg.get("max_response_bytes") or 4096)
             timeout_ms = int(provider.get("timeout_ms") or advisor_cfg.get("timeout_ms") or 1500)
-            request_bytes = input_json.encode("utf-8")
-            obj = run_subprocess_provider(provider, request_bytes, timeout_ms, max_bytes)
+            obj = run_subprocess_provider(provider, input_json.encode("utf-8"), timeout_ms, max_bytes)
             validated, error = validate_advice(obj, enabled)
             if error:
                 raise ProviderFailure("invalid_response", error)
@@ -272,16 +277,10 @@ def evaluate_decision(conn, cfg, home, task, turn, project, prompt_text, explici
             effective = provider_id
             model_version = provider.get("model_version", "unknown")
         except ProviderFailure as exc:
-            advice = rule_advice
-            effective = "rule"
-            model_version = "rule-v1"
             advice_status = "fallback"
             fallback_used = True
             fallback_reason = exc.reason
         except Exception:
-            advice = rule_advice
-            effective = "rule"
-            model_version = "rule-v1"
             advice_status = "fallback"
             fallback_used = True
             fallback_reason = "provider_unavailable"
@@ -295,45 +294,6 @@ def evaluate_decision(conn, cfg, home, task, turn, project, prompt_text, explici
         if isinstance(hint, int) and not isinstance(hint, bool) and 60 <= hint <= 86400:
             applied_fields = ["timeout_hint_sec"]
             applied_timeout = hint
-    advisor_dir = Path(turn["run_dir"]) / "advisor"
-    advisor_dir.mkdir(parents=True, exist_ok=True)
-    write_text(advisor_dir / f"request_{decision_id}.json", input_json + "\n")
-    response = {
-        "schema_version": 1,
-        "request_id": decision_id,
-        "decision_id": decision_id,
-        "decision_type": decision_type,
-        "provider_id": provider_id,
-        "effective_provider_id": effective,
-        "model_version": model_version,
-        "mode": mode,
-        "advice_status": advice_status,
-        "fallback_used": fallback_used,
-        "fallback_reason": fallback_reason,
-        "advice": advice,
-        "applied_fields": applied_fields,
-        "latency_ms": latency_ms,
-        "created_at": created_at,
-    }
-    write_text(
-        advisor_dir / f"response_{decision_id}.json",
-        redact(json.dumps(response, ensure_ascii=False, indent=2, sort_keys=True)) + "\n",
-    )
-    advice_json = redact(json.dumps(advice, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
-    conn.execute(
-        "INSERT INTO advisor_decisions (id, task_id, turn_id, attempt, decision_type, provider_id,"
-        " effective_provider_id, model_version, mode, input_json, input_hash, advice_json,"
-        " advice_status, fallback_used, fallback_reason, applied_fields_json, latency_ms,"
-        " created_at, created_ms)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            decision_id, task["id"], turn["id"], int(turn["turn_no"]), decision_type,
-            provider_id, effective,
-            model_version, mode, input_json, input_hash, advice_json, advice_status,
-            1 if fallback_used else 0, fallback_reason,
-            json.dumps(applied_fields, ensure_ascii=False), latency_ms, created_at, created_ms,
-        ),
-    )
     return {
         "decision_id": decision_id,
         "applied_timeout": applied_timeout,
@@ -342,4 +302,73 @@ def evaluate_decision(conn, cfg, home, task, turn, project, prompt_text, explici
         "effective_provider_id": effective,
         "fallback_used": fallback_used,
         "fallback_reason": fallback_reason,
+        "mode": mode,
+        "snapshot": snapshot,
+        "turn_run_dir": str(turn["run_dir"]),
+        "decision_type": decision_type,
+        "provider_id": provider_id,
+        "model_version": model_version,
+        "input_json": input_json,
+        "input_hash": input_hash,
+        "advice_json": redact(json.dumps(advice, ensure_ascii=False, sort_keys=True, separators=(",", ":"))),
+        "advice": advice,
+        "created_at": created_at,
+        "created_ms": created_ms,
+        "latency_ms": latency_ms,
     }
+
+
+def persist_decision(conn, home, prepared):
+    """Persist a prepared decision inside the caller's registration transaction."""
+    decision_id = prepared.get("decision_id")
+    if not decision_id:
+        return prepared
+    advisor_dir = Path(prepared["turn_run_dir"]) / "advisor"
+    advisor_dir.mkdir(parents=True, exist_ok=True)
+    write_text(advisor_dir / f"request_{decision_id}.json", prepared["input_json"] + "\n")
+    response = {
+        "schema_version": 1,
+        "request_id": decision_id,
+        "decision_id": decision_id,
+        "decision_type": prepared["decision_type"],
+        "provider_id": prepared["provider_id"],
+        "effective_provider_id": prepared["effective_provider_id"],
+        "model_version": prepared["model_version"],
+        "mode": prepared["mode"],
+        "advice_status": prepared["advice_status"],
+        "fallback_used": prepared["fallback_used"],
+        "fallback_reason": prepared["fallback_reason"],
+        "advice": prepared["advice"],
+        "applied_fields": prepared["applied_fields"],
+        "latency_ms": prepared["latency_ms"],
+        "created_at": prepared["created_at"],
+    }
+    write_text(
+        advisor_dir / f"response_{decision_id}.json",
+        redact(json.dumps(response, ensure_ascii=False, indent=2, sort_keys=True)) + "\n",
+    )
+    snapshot = prepared["snapshot"]
+    conn.execute(
+        "INSERT INTO advisor_decisions (id, task_id, turn_id, attempt, decision_type, provider_id,"
+        " effective_provider_id, model_version, mode, input_json, input_hash, advice_json,"
+        " advice_status, fallback_used, fallback_reason, applied_fields_json, latency_ms,"
+        " created_at, created_ms)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            decision_id, snapshot["task_id"], snapshot["turn_id"], int(snapshot["turn_no"]),
+            prepared["decision_type"], prepared["provider_id"],
+            prepared["effective_provider_id"], prepared["model_version"], prepared["mode"],
+            prepared["input_json"], prepared["input_hash"], prepared["advice_json"],
+            prepared["advice_status"], 1 if prepared["fallback_used"] else 0,
+            prepared["fallback_reason"], json.dumps(prepared["applied_fields"], ensure_ascii=False),
+            prepared["latency_ms"], prepared["created_at"], prepared["created_ms"],
+        ),
+    )
+    return prepared
+
+
+def evaluate_decision(conn, cfg, home, task, turn, project, prompt_text, explicit_timeout):
+    prepared = prepare_decision(
+        conn, cfg, home, task, turn, project, prompt_text, explicit_timeout,
+    )
+    return persist_decision(conn, home, prepared)

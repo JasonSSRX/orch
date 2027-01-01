@@ -57,6 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     land.add_argument("--allow-file", action="append", default=[])
     land.add_argument("--no-scope-check", action="store_true")
     land.add_argument("--review-report")
+    land.add_argument("--precheck-report")
     land.add_argument("--accept-dir")
     land.add_argument("--plan")
     land.add_argument("--gate-timeout", type=_positive_int, default=1800)
@@ -114,7 +115,8 @@ def _print_human(command: str, code: int, output: dict[str, Any]) -> None:
         gate = output.get("gate") or {}
         gate_status = gate.get("status", output.get("gate_status", ""))
         gate_sec = gate.get("gate_sec", 0)
-        print(f"gate: {gate_status} ({gate_sec}s)")
+        reused = " reused" if gate.get("reused") is True else ""
+        print(f"gate: {gate_status} ({gate_sec}s{reused})")
         for line in (output.get("gate_tail") or [])[:12]:
             print(str(line))
         if output.get("failures"):
@@ -128,7 +130,8 @@ def _print_human(command: str, code: int, output: dict[str, Any]) -> None:
         print(f"merge: {output.get('old_head') or '未检查'} -> {output.get('target_commit') or '未检查'}")
         gate = output.get("main_gate") or {}
         if gate.get("status"):
-            print(f"main gate: {gate['status']}")
+            reused = " (reused)" if gate.get("reused") is True else ""
+            print(f"main gate: {gate['status']}{reused}")
         if output.get("accept_path"):
             print(f"accept: {output['accept_path']}")
         if output.get("report_path"):
@@ -152,6 +155,12 @@ def _print_human(command: str, code: int, output: dict[str, Any]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:

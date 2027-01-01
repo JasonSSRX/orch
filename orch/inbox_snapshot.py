@@ -38,6 +38,8 @@ def _is_within(path, parent):
 
 
 def _temp_candidates(home_abs, reports_dir):
+    home_abs = _resolved(home_abs) or Path(home_abs)
+    reports_dir = _resolved(reports_dir) or Path(reports_dir)
     try:
         values = [os.environ.get(name) for name in ("TMPDIR", "TEMP", "TMP")]
         if os.name == "nt":

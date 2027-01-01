@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import signal
 from datetime import datetime
@@ -83,6 +84,135 @@ def read_json(path: Path) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise FlowError(f"无法读取 JSON 文件 {path}: {exc}") from exc
+
+
+GATE_EVIDENCE_VERSION = 1
+
+
+def sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def sha256_file(path: str | os.PathLike[str]) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def normalize_repo_path(value: Any) -> str:
+    if value is None or not str(value).strip():
+        return ""
+    return os.path.normcase(os.path.realpath(os.path.expanduser(str(value))))
+
+
+def _tree_oid(repo_root: str, target_commit: str) -> str | None:
+    code, tree, _ = _git_check(repo_root, "rev-parse", "--verify", f"{target_commit}^{{tree}}")
+    return tree.lower() if code == 0 and tree else None
+
+
+def annotate_gate_evidence(
+    gate: dict[str, Any], *, task_id: str, project_id: str, repo_root: str | os.PathLike[str],
+    target_commit: str, verify_cmd: str, setup_cmd: str,
+) -> dict[str, Any]:
+    result = dict(gate)
+    root = normalize_repo_path(repo_root)
+    result.update({
+        "task_id": task_id,
+        "project_id": project_id,
+        "repo_root": root,
+        "target_commit": str(target_commit).lower(),
+        "tree_oid": _tree_oid(root, str(target_commit)),
+        "verify_cmd_sha256": sha256_text(verify_cmd.strip()),
+        "setup_cmd_sha256": sha256_text(setup_cmd.strip()),
+        "evidence_version": GATE_EVIDENCE_VERSION,
+        "executed": True,
+        "reused": False,
+        "reused_from": None,
+    })
+    for field, path_key, command in (
+        ("gate_log_sha256", "gate_log", verify_cmd.strip()),
+        ("setup_log_sha256", "setup_log", setup_cmd.strip()),
+    ):
+        try:
+            result[field] = sha256_file(result[path_key]) if command and result.get(path_key) else None
+        except (OSError, TypeError, ValueError):
+            result[field] = None
+    return result
+
+
+def validate_gate_evidence(
+    report_path: str | os.PathLike[str], *, task_id: str, project_id: str,
+    repo_root: str | os.PathLike[str], target_commit: str, verify_cmd: str, setup_cmd: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        path = Path(report_path)
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(report, dict):
+            return None, "报告顶层必须是 JSON 对象"
+        if report.get("ok") is not True:
+            return None, "报告 ok 必须为 true"
+        if report.get("task_id") != task_id:
+            return None, "报告 task_id 不匹配"
+        expected_commit = str(target_commit).lower()
+        if str(report.get("target_commit") or "").lower() != expected_commit:
+            return None, "报告 target_commit 不匹配"
+        gate = report.get("gate")
+        if not isinstance(gate, dict):
+            return None, "报告 gate 必须是对象"
+        checks = (
+            (gate.get("status") == "passed", "gate.status 必须为 passed"),
+            (type(gate.get("gate_exit")) is int and gate.get("gate_exit") == 0, "gate.gate_exit 必须为 0"),
+            (report.get("isolated") is True and gate.get("isolated") is True, "isolated 必须为 true"),
+            ("cleanup_error" in report and report["cleanup_error"] is None
+             and "cleanup_error" in gate and gate["cleanup_error"] is None, "cleanup_error 必须显式为 null"),
+            (report.get("setup_status") in ({"passed"} if setup_cmd.strip() else {"skipped", None}), "setup_status 不匹配"),
+            (gate.get("setup_status") in ({"passed"} if setup_cmd.strip() else {"skipped", None}), "gate.setup_status 不匹配"),
+            (type(gate.get("evidence_version")) is int and gate.get("evidence_version") == GATE_EVIDENCE_VERSION, "evidence_version 不匹配"),
+            (gate.get("executed") is True, "gate 必须来自实际执行"),
+            (gate.get("reused") is False, "复用过的 gate 证据不可再次使用"),
+            (gate.get("reused_from") is None, "gate.reused_from 必须为空"),
+            (gate.get("task_id") == task_id, "gate.task_id 不匹配"),
+            (gate.get("project_id") == project_id, "gate.project_id 不匹配"),
+            (gate.get("repo_root") == normalize_repo_path(repo_root), "gate.repo_root 不匹配"),
+            (str(gate.get("target_commit") or "").lower() == expected_commit, "gate.target_commit 不匹配"),
+            (_tree_oid(normalize_repo_path(repo_root), expected_commit) is not None
+             and gate.get("tree_oid") == _tree_oid(normalize_repo_path(repo_root), expected_commit), "gate.tree_oid 不匹配"),
+            (gate.get("verify_cmd_sha256") == sha256_text(verify_cmd.strip()), "verify_cmd 哈希不匹配"),
+            (gate.get("setup_cmd_sha256") == sha256_text(setup_cmd.strip()), "setup_cmd 哈希不匹配"),
+        )
+        for valid, reason in checks:
+            if not valid:
+                return None, reason
+        gate_log = gate.get("gate_log")
+        if not isinstance(gate_log, str) or not gate_log:
+            return None, "gate_log 缺失"
+        gate_log_sha256 = gate.get("gate_log_sha256")
+        if not isinstance(gate_log_sha256, str) or not gate_log_sha256:
+            return None, "gate_log_sha256 缺失或无效"
+        if not Path(gate_log).is_file():
+            return None, "gate_log 不存在"
+        if sha256_file(gate_log) != gate_log_sha256:
+            return None, "gate_log sha256 哈希不匹配"
+        if setup_cmd.strip():
+            setup_log = gate.get("setup_log")
+            if not isinstance(setup_log, str) or not setup_log:
+                return None, "setup_log 缺失"
+            setup_log_sha256 = gate.get("setup_log_sha256")
+            if not isinstance(setup_log_sha256, str) or not setup_log_sha256:
+                return None, "setup_log_sha256 缺失或无效"
+            if not Path(setup_log).is_file():
+                return None, "setup_log 不存在"
+            if sha256_file(setup_log) != setup_log_sha256:
+                return None, "setup_log sha256 哈希不匹配"
+        reused = {key: value for key, value in gate.items() if key != "tail"}
+        reused.update({"executed": False, "reused": True, "reused_from": str(report_path)})
+        return reused, None
+    except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError, KeyError) as exc:
+        return None, f"无法读取或校验 gate 证据: {exc}"
+    except Exception as exc:
+        return None, f"gate 证据校验失败: {exc}"
 
 
 def unwrap(value: Any, *names: str) -> Any:

@@ -8,6 +8,7 @@ from pathlib import Path
 from .folder_ops import remove_snapshot
 from .git_ops import remove_worktree_and_branch
 from .process import pid_alive, process_alive_token, process_start_token
+from .security import redact
 from .util import now_iso, rmtree_readonly, run_git
 
 ORPHAN_GRACE_SEC = 3600
@@ -184,3 +185,34 @@ def reconcile_orphans(conn, home, grace_sec=ORPHAN_GRACE_SEC, now=None):
                     continue
                 _remove_worktree(path, projects.get(project_dir.name), path.name, result, home)
     return result
+
+
+def startup_reconcile_warnings(conn, home):
+    """Collect redacted warnings from startup reconciliation without failing the command."""
+    try:
+        try:
+            result = reconcile_orphans(conn, home)
+        except Exception as exc:
+            try:
+                detail = redact(f"{type(exc).__name__}: {exc}")
+            except Exception:
+                detail = type(exc).__name__
+            return [f"reconcile_orphans failed: {detail}"]
+        if not isinstance(result, dict):
+            return []
+        errors = result.get("errors")
+        if not errors:
+            return []
+        try:
+            items = list(errors)
+            count = len(items)
+            parts = [redact(str(item)) for item in items[:3]]
+            extra = f" (+{count - 3} more)" if count > 3 else ""
+            return [
+                f"reconcile_orphans partial: {count} cleanup error(s): "
+                f"{', '.join(parts)}{extra}"
+            ]
+        except Exception:
+            return ["reconcile_orphans partial: warning formatting failed"]
+    except Exception:
+        return ["reconcile_orphans partial: warning formatting failed"]
